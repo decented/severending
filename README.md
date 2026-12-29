@@ -22,7 +22,8 @@ Settings swap the hands over.
 - Three diamonds are your balance. Lose them all and you are down until your partner stands by you to help you up.
 - **A night** is five minutes in three acts: a few walkers, then sprinters and processions, then everything. When a new act
   begins, everybody standing gets one diamond back.
-- Nothing you cut ever leaves. When the fair gets crowded, halves of the same zombie find each other again and get up.
+- What you cut stays, and so does its zombie. When the fair gets crowded, halves of the same zombie find each other again and
+  get up; when it gets too crowded, an arm or a hand that has lain about for long crumbles to dust.
 - **The Lobber** comes after the first minute, at the fair and in the Bathhouse. It picks up arms and hands that lie about and
   throws them at where you stand: walk out of the circle, or hit it while its hands are full. Rolling and jumping do not help.
 - **Four stalls** lean over the ways in. Cut one down and it blocks its gap for nine seconds, then stands up again.
@@ -116,7 +117,8 @@ adb shell "am start -n org.decented.severending/.SeverendingActivity --es args '
 ```
 
 `--host` on one device and `--join-first` on another put them in the same room; `--stress` on the host gives the busiest
-scene: two samurai, up to 96 pieces, an open passage and a rescue. Results are in `docs/measurements`.
+scene: two samurai, up to 96 pieces and an open passage. It is meant to have a rescue as well, and has none at the moment; that is
+why `the_stress_scene_is_cheap` fails. Results are in `docs/measurements`.
 
 ## Limits worth knowing
 
@@ -130,7 +132,12 @@ scene: two samurai, up to 96 pieces, an open passage and a rescue. Results are i
 - Somebody on your own Wi-Fi who wants to be a nuisance can keep your room out of the list of rooms. They cannot get into
   your game or stop it that way. Play over Bluetooth, or on another Wi-Fi.
 - Whoever joins has to dodge a charging zombie about a seventh of a second earlier than the one who opened the room.
-- On a poor connection, over Wi-Fi or Bluetooth, a hit on somebody who joined can come too late to dodge. Move closer together.
+- On a poor connection, over Wi-Fi or Bluetooth, a hit on somebody who joined can come too late to dodge. In our simulated fights
+  that happened a little more often in 0.4.0 than in 0.3.0. Move closer together.
+- On a very poor Bluetooth connection, an arm that was thrown can jump for a moment on the phone that joined, after it has landed or
+  when the throw is broken off. It hurts nobody then.
+- Whoever opens the room runs the game for everybody. Best scores and lanterns of the others are held to the time they really were in the
+  game, but somebody with a changed app could still give them an easy one. Join rooms of people you know.
 - Everybody in a shared game needs the same version. After an update, all players have to update before they can play together
   again.
 

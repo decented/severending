@@ -195,6 +195,7 @@ fn evening(port: u16, end: Option<u32>) -> u32 {
     let kept = |p| (g.save.lanterns_at(place_key(p)), g.save.best(p));
     assert_eq!(phase(&g), Phase::Results);
     assert_eq!(kept(Place::Bath).0, 0, "lanterns where nobody has been");
-    assert_ne!(kept(Place::Fair).0, 0);
+    assert_eq!(kept(Place::Bath).1.night, 0, "nor a night");
+    assert_ne!(kept(Place::Fair).1.night, 0);
     end
 }

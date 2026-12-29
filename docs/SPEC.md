@@ -78,6 +78,7 @@ Slashed targets are also displaced sideways so a swing opens a lane at least 2 m
 |---|---|---|
 | Shuffler whole | 1.7 m/s | swat arc High 0.70 s 1.5 m |
 | Sprinter whole | 2.4 m/s | crouch 0.90 s, then an 10 m/s dash for 1.2 s on a locked heading, All, contact radius 0.7; then 0.8 s puffed out |
+| Lobber whole, or its torso with an arm | as a shuffler; goes for the nearest arm or hand within 9 m (torso 4 m), then keeps 6 m away | throws it, All: 1.2 s wind-up, 0.7 s in the air, into a circle of 0.9 m on the floor that is there from the wind-up on, from 3 to 9 m away; whoever is in it as it lands loses one balance. Without a load as a shuffler |
 | Boxer whole | 2.0 m/s | double bounce 0.80 s, jab High with a 2.0 m lunge |
 | Upper | drags 0.6 (sprinter 1.1) | arm swat High 0.65 s 1.5 m (boxer punch 1.9 m); armless: headbutt Low 0.6 s 1.0 m lunge |
 | Legs | arcs 2.0; sprinter legs finish the dash, then 8 m/s charges after a 0.8 s wind-up; boxer legs 2.6 with side-steps | kick Low 0.50 s 1.1 m |
@@ -104,7 +105,9 @@ entrance is the end nearest the team. Every player must cross from entrance to e
 **Director.** First arrivals in a normal run: shuffler at 2 s, sprinter at 11 s, shuffler 22 s, boxer 35 s, with jittered timing and
 entrances. Then one arrival every `max(2.2, 6.5 - seconds/45)` s, up to 3 at once after 120 s, weights
 shifting from shufflers to specialists. Decide every 15 s on the preceding 20 s of play exactly as the brief's table says, no repeat of a response
-within 30 s, skip one decision after a knockdown. Whole cap 20, total cap 96: at the cap arrivals wait, nothing is removed.
+within 30 s, skip one decision after a knockdown. The caps go by the number of samurai (`MANY` in `tune.rs`): 12, 16, 20, 20 on their feet and
+24, 28, 32, 32 zombies in all; at the cap arrivals wait. Above 56, 60, 68, 68 loose legs, arms and hands, or 180 pieces in all, the arm or hand that has lain longest crumbles.
+The first Lobber comes after 60 to 75 s beside the others, then one in eight, one at a time alone and two with more.
 In a night, once it is crowded, room is made instead: loose pieces of one zombie walk to each other and join, and a whole one beyond every
 samurai's picture (23 m) comes in again by a gate.
 Arrivals use the visible gates, never within 7 m of a player, and spend 1.2 s emerging (harmless).

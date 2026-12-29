@@ -1201,3 +1201,61 @@ fn on_a_full_floor_they_agree_in_yet_another_four() {
 fn on_a_full_floor_they_agree_in_the_last_four() {
     all_agree(904013..=904016);
 }
+
+/// While the game stands still a host may go on naming parts that set out, each with a number of its own. No more of them are remembered than there can be
+/// parts, and afterwards everything is as it was.
+#[test]
+fn who_sets_out_while_it_stands_still_is_not_remembered_for_ever() {
+    let mut view = alone(ZombieKind::Shuffler, ARM, Mind::Roam);
+    let part = view.world.pieces[0].clone();
+    let mut stage = Stage::new(library());
+    stage.frame(&view, &[], DT, &StageOptions::default());
+    let named = |from: u32| (from..from + 40).map(|id| Piece { id, origin: id, homeward: true, ..part.clone() }).collect::<Vec<_>>();
+    view.phase = Phase::Paused { by: 0 };
+    for n in 0..100 {
+        view.world.pieces = named(1000 + 40 * n);
+        stage.frame(&view, &[], 0.0, &StageOptions::default());
+        assert!(stage.set_out.len() <= tune::CEILING, "{} after {n} pictures", stage.set_out.len());
+    }
+    assert_eq!(stage.set_out.last().map(|s| s.0), Some(4999), "the newest are kept");
+    // It goes on: they are forgotten in their time, and the next one is seen to set out, once.
+    view.phase = Phase::Playing;
+    view.world.pieces = named(4960);
+    for _ in 0..130 {
+        view.world.tick += 1;
+        stage.frame(&view, &[], DT, &StageOptions::default());
+    }
+    assert!(stage.set_out.is_empty());
+    view.world.pieces = named(4961);
+    stage.frame(&view, &[], DT, &StageOptions::default());
+    assert_eq!(stage.set_out.iter().map(|s| s.0).collect::<Vec<_>>(), [5000]);
+    // Another game knows nothing of it.
+    view.world.tick = 0;
+    view.world.pieces = named(9000);
+    view.world.pieces.iter_mut().for_each(|p| p.homeward = false);
+    stage.frame(&view, &[], DT, &StageOptions::default());
+    assert!(stage.set_out.is_empty());
+}
+
+/// In the game itself there are never nearly as many at once, so nobody is ever forgotten too early.
+#[test]
+fn never_do_so_many_set_out_at_once() {
+    let mut most = 0;
+    for (seed, players) in [(1, 1), (2, 2), (3, 4), (4, 4)] {
+        let mut sim = Sim::new(RunConfig { seed, players, scenario: Scenario::Night, ..RunConfig::default() });
+        let mut stage = Stage::new(library());
+        for n in 0..18_000 {
+            for s in &mut sim.world_mut().players {
+                s.balance = 3;
+            }
+            let inputs: Vec<_> = (0..players as usize).map(|k| bot(sim.world(), k, n)).collect();
+            sim.step(&inputs);
+            let mut view = view_of(sim.world());
+            view.config.scenario = Scenario::Night;
+            stage.frame(&view, sim.events(), DT, &StageOptions::default());
+            most = most.max(stage.set_out.len());
+        }
+    }
+    println!("at most {most} at once, room for {}", tune::CEILING);
+    assert!(most > 0 && most <= tune::CEILING / 2, "{most}");
+}

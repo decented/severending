@@ -224,7 +224,10 @@ fn from_the_end_of_a_night_to_the_next_place_with_one_who_is_slow() {
         (save.lanterns_at(place_key(place)), save.best(place))
     };
     let (won, nothing) = (night(&two, Place::Fair), night(&two, Place::Bath));
-    assert!(won.0 != 0 && nothing.0 == 0, "{won:?} {nothing:?}");
+    assert!(
+        won.1.night != 0 && nothing.1.night == 0 && nothing.0 == 0,
+        "{won:?} {nothing:?}"
+    );
     two.on_to_the_bathhouse();
     two.until(Phase::Playing, Phase::Playing);
     two.pass(1.0);

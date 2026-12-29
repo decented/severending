@@ -1,6 +1,6 @@
 # Versions
 
-Every version that is put on a device has a number of its own, higher than every one before it: in `Cargo.toml`, on the first page of the game and in Android's list of apps. A version is written down here as soon as it is on a device. From then on `tools/build-apk.sh` builds that number, or a lower one, only from the commit that stands here.
+Every new version that is put on a device gets a number of its own, higher than every one before it (the exceptions so far are below): in `Cargo.toml`, on the first page of the game and in Android's list of apps. A version is written down here as soon as it is on a device. From then on `tools/build-apk.sh` builds that number, or a lower one, only from the commit that stands here.
 
 Devices with different versions of the messages cannot play together: all players in a shared game have to update. A build that listens to launch arguments (`DIAG=1`) carries `-test` behind its number.
 
@@ -13,7 +13,7 @@ Devices with different versions of the messages cannot play together: all player
 | 0.3.0 | a517d2e | normal | 10 | 28 December 2026 | Samurai and zombies have bodies that push against each other; the Rammer comes; warnings are not drowned; the own samurai of whoever joined slides instead of jumping |
 | 0.3.0 | 95993e1 | normal | 10 | 28 December 2026 | The same version once more, signed with the release key: the first on GitHub and Zapstore |
 
-The first three were given the same number. That does not happen again.
+Exceptions: the first three were given the same number. 0.3.0 was built from two commits, first with the debug key and then with the release key. 0.4.0 is on two test phones with the debug key, from an earlier commit than the release.
 
 0.2.1 is kept free for the way back from 0.2.0: 887b77a once more, under a number that Android takes over 0.2.0. It is on no device.
 

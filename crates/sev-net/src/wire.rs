@@ -6,7 +6,7 @@ use crate::{Closed, Guest};
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 use sev_sim::tune::BALANCE;
-use sev_sim::{Action, Arena, Event, Place, RunConfig, Score, Swing, MAX_PLAYERS};
+use sev_sim::{Action, Arena, Event, Place, RunConfig, Scenario, Score, Swing, MAX_PLAYERS};
 use siphasher::sip128::SipHasher24;
 
 /// First byte of every packet.
@@ -365,6 +365,10 @@ impl ToGuest {
                 you,
                 config,
             } => {
+                // Nobody can be asked to the try-out: it is for one player.
+                if config.scenario == Scenario::Tryout {
+                    return None;
+                }
                 // Seat 0 is the host's own.
                 if !(2..=MAX_PLAYERS).contains(&seats.len())
                     || !(1..seats.len()).contains(&(you as usize))
@@ -882,6 +886,18 @@ mod tests {
                     other => panic!("{other:?}"),
                 }
             }
+        }
+        // Nor can anybody be asked to the try-out, which is for one.
+        for scenario in [Scenario::Night, Scenario::Run, Scenario::Tryout] {
+            let room = ToGuest::Room {
+                seats: vec![seat("Wren"); 2],
+                you: 1,
+                config: RunConfig {
+                    scenario,
+                    ..RunConfig::default()
+                },
+            };
+            assert_eq!(room.checked().is_some(), scenario != Scenario::Tryout);
         }
         // The longest there can be still fits in one message.
         let room = ToGuest::Room {

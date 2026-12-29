@@ -327,6 +327,7 @@ impl ApplicationHandler for Shell {
         crate::platform::android::on_resume();
         self.focused = true;
         self.game.foreground();
+        self.game.was_stopped(self.last.elapsed().as_secs_f32());
         self.last = Instant::now();
         if self.surface.is_none() {
             if let Err(e) = self.open(el) {
@@ -357,6 +358,7 @@ impl ApplicationHandler for Shell {
                     #[cfg(target_os = "android")]
                     crate::platform::android::on_resume();
                     self.game.foreground();
+                    self.game.was_stopped(self.last.elapsed().as_secs_f32());
                     self.last = Instant::now();
                 } else {
                     self.game.background();

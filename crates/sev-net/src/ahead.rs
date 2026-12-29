@@ -518,7 +518,7 @@ fn is_called_off(tracks: &BTreeMap<PieceId, Track>, (n, lands): (u32, u32), by: 
     let holder = tracks.get(&by).and_then(|t| t.last.as_ref());
     holder.is_some_and(|(told, record)| {
         let throws = record.attack().is_some_and(|a| a.kind == AttackKind::Throw);
-        *told > n && told + air_ticks() < lands && !throws
+        *told > n && told.saturating_add(air_ticks()) < lands && !throws
     })
 }
 
@@ -1214,5 +1214,40 @@ mod tests {
         // Nobody drums on the ground yet.
         let mut every = (0..).map_while(attack_of);
         assert!(every.all(|a| a == AttackKind::Thump || seen.contains(&a)));
+    }
+
+    /// The last ticks there can be: a word from there is reckoned with like any other.
+    #[test]
+    fn a_throw_told_of_in_the_last_tick_there_is() {
+        let mut sim = Sim::new(RunConfig {
+            scenario: Scenario::Quiet,
+            ..RunConfig::default()
+        });
+        sim.spawn_zombie(sev_sim::ZombieKind::Lobber, vec2(0.0, 3.0), 0.0);
+        let mut world = sim.world().clone();
+        world.pieces.drain(..world.pieces.len() - 1);
+        (world.pieces[0].id, world.pieces[0].mind) = (7, Mind::Roam);
+        for (told, lands, off) in [
+            (100, 200, true),
+            (100, 100 + air_ticks(), false),
+            (u32::MAX, u32::MAX, false),
+            (u32::MAX - 1, u32::MAX, false),
+        ] {
+            let mut tracks = BTreeMap::new();
+            world.tick = told;
+            let record = records(&world).remove(0);
+            tracks.insert(
+                7,
+                Track {
+                    last: Some((told, record)),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                is_called_off(&tracks, (told - 1, lands), 7),
+                off,
+                "{told} {lands}"
+            );
+        }
     }
 }

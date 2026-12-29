@@ -25,7 +25,7 @@ use glam::Vec2;
 use sev_audio::{Mood, Sfx};
 use sev_net::{Carrier, Phase, Room, View};
 use sev_render::{Library, Scene};
-use sev_sim::{lanterns, tune, Event, Place, PlayerInput, RunConfig, Scenario, Sim, Stance};
+use sev_sim::{lanterns, tune, Event, Place, PlayerInput, RunConfig, Scenario, Score, Sim, Stance};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -165,6 +165,8 @@ pub struct Game {
     screen_key: String,
     screen_since: f64,
     ended: Option<Ended>,
+    /// Only while somebody else is the host.
+    shared: Option<Shared>,
     /// Lanterns that have had their turn on this results screen.
     lanterns_sounded: usize,
     credits: Scroll,
@@ -196,6 +198,33 @@ struct Ended {
     best: Best,
     /// Lantern bits by place.
     lanterns: [u8; 4],
+}
+
+/// What this phone knows by itself of a game somebody else runs. The host's figures are shown, but no more of them is kept than fits this: a host that is
+/// not honest could else write any record on the phones of the others.
+struct Shared {
+    /// Where and how it is played, as it was told when the game began.
+    config: RunConfig,
+    /// Seconds in it, by the own clock.
+    time: f64,
+    /// What may be kept of the host's figures. They count as they are when the game is over; whatever is said after that changes nothing.
+    end: Option<Score>,
+    /// It is in the records.
+    kept: bool,
+}
+
+/// Seconds the host's count may be ahead of the own one. Somebody may be out of touch for ten as the game begins, and it goes on without them.
+const HEARD_LATE: f64 = 15.0;
+
+impl Shared {
+    /// The host's figures, or as much of them as there was time for.
+    fn fits(&self, told: Score) -> Score {
+        let ticks = told
+            .ticks
+            .min(((self.time + HEARD_LATE) * sev_sim::TICK_HZ as f64) as u32);
+        let passages = told.passages.min(ticks / tune::OFFER_PERIOD_TICKS + 1);
+        Score { ticks, passages }
+    }
 }
 
 fn bits(save: &Save) -> [u8; 4] {
@@ -339,6 +368,7 @@ impl Game {
             screen_key: String::new(),
             screen_since: 0.0,
             ended: None,
+            shared: None,
             lanterns_sounded: 0,
             credits: Default::default(),
             bot: Bot::default(),
@@ -599,6 +629,7 @@ impl Game {
             r.update(dt, PlayerInput::default());
             r.drain_events();
         }
+        self.keep_own_count(dt);
         self.pause_if_playing();
         self.poll_host(dt);
         true
@@ -773,6 +804,7 @@ impl Game {
         self.arrived.clear();
         self.connecting_since = None;
         self.ended = None;
+        self.shared = None;
         self.note = None;
         self.pending = None;
         self.host_trouble = false;
@@ -1244,9 +1276,58 @@ impl Game {
         if let Some(pulse) = felt {
             self.vibrate(pulse);
         }
+        self.keep_own_count(self.real_dt);
         self.mood_and_records();
         self.light_lanterns();
         self.events(&events, me, balance_before);
+    }
+
+    fn keep_own_count(&mut self, dt: f32) {
+        let Some(view) = self.run.as_ref().map(|r| r.view()).filter(|v| v.me != 0) else {
+            self.shared = None;
+            return;
+        };
+        match view.phase {
+            // While this phone is out of touch the others play on.
+            Phase::Playing | Phase::Waiting { .. } => {
+                if self.shared.as_ref().is_none_or(|s| s.end.is_some()) {
+                    self.shared = Some(Shared {
+                        config: view.config,
+                        time: 0.0,
+                        end: None,
+                        kept: false,
+                    });
+                }
+                if let Some(s) = &mut self.shared {
+                    s.time += dt as f64;
+                }
+            }
+            Phase::Results => {
+                if let Some(s) = &mut self.shared {
+                    s.end.get_or_insert(s.fits(view.world.score));
+                }
+            }
+            Phase::Lobby | Phase::Connecting | Phase::Countdown(_) => self.shared = None,
+            _ => {}
+        }
+    }
+
+    /// The phone has not let the app do anything for so long. The others may have played on.
+    pub fn was_stopped(&mut self, seconds: f32) {
+        if let Some(s) = self.shared.as_mut().filter(|s| s.end.is_none()) {
+            // Whoever is gone for longer is out of the game.
+            s.time += (seconds as f64).min(HEARD_LATE);
+        }
+    }
+
+    /// The game and the figures that may go into the records. Whoever is the host, or alone, has counted them. For the others there is nothing if they
+    /// have not been in the game, or if it has been written down.
+    fn to_keep(&self, view: &View) -> Option<(RunConfig, Score)> {
+        if view.me == 0 {
+            return Some((view.config, view.world.score));
+        }
+        let shared = self.shared.as_ref().filter(|s| !s.kept)?;
+        Some((shared.config, shared.end?))
     }
 
     fn mood_and_records(&mut self) {
@@ -1272,8 +1353,7 @@ impl Game {
         self.audio.set_mood(mood);
         match view.phase {
             Phase::Results if self.ended.is_none() => {
-                let score = view.world.score;
-                let total = score.total(view.config.passages);
+                let kept = self.to_keep(view);
                 self.ended = Some(Ended {
                     at: self.time,
                     best: if view.config.scenario == Scenario::Tryout {
@@ -1285,29 +1365,46 @@ impl Game {
                 });
                 self.lanterns_sounded = 0;
                 // Attract runs and stress scenes are not records.
-                match view.config.scenario {
-                    _ if self.opts.bot => {}
-                    Scenario::Run => {
-                        self.save.record(view.config.place, score.seconds(), total);
-                        self.store();
+                let alone = view.me == 0;
+                if let Some((config, score)) = kept.filter(|_| !self.opts.bot) {
+                    let total = score.total(config.passages);
+                    match config.scenario {
+                        Scenario::Run => {
+                            self.save.record(config.place, score.seconds(), total);
+                            self.store();
+                        }
+                        Scenario::Tryout if alone => {
+                            self.save.record_tryout(score.seconds(), total);
+                            self.store();
+                        }
+                        _ => {}
                     }
-                    Scenario::Tryout => {
-                        self.save.record_tryout(score.seconds(), total);
-                        self.store();
-                    }
-                    _ => {}
                 }
             }
             _ => {}
         }
         // A guest can reach the results a moment before the snapshot that says how the night ended, so a
         // night is looked at for as long as its results are up. Lanterns are only ever added.
-        if view.phase == Phase::Results && view.config.scenario == Scenario::Night && !self.opts.bot
-        {
-            let bits = lanterns(&view.world, &view.config);
-            let total = view.world.score.total(view.config.passages);
+        let kept = self
+            .to_keep(view)
+            .filter(|k| k.0.scenario == Scenario::Night);
+        if let (Phase::Results, Some((config, score)), false) = (view.phase, kept, self.opts.bot) {
+            let bits = if view.me == 0 {
+                lanterns(&view.world, &config)
+            } else if score.ticks < (tune::NIGHT_LENGTH * sev_sim::TICK_HZ as f32) as u32 {
+                // There is no bell before the night has been as long as a night is.
+                0
+            } else {
+                let mut world = view.world.clone();
+                world.score = score;
+                lanterns(&world, &config)
+            };
             let mut next = self.save.clone();
-            next.record_night(place_key(view.config.place), bits, total);
+            next.record_night(place_key(config.place), bits, score.total(config.passages));
+            // Until it is known how it ended the lanterns are still to come.
+            if let (Some(s), Some(_)) = (&mut self.shared, view.world.over) {
+                s.kept = true;
+            }
             if next != self.save {
                 self.save = next;
                 self.store();
@@ -1789,6 +1886,7 @@ mod tests {
         pauses: u32,
         left: bool,
         phase: Option<Phase>,
+        told: Option<(Score, Option<End>)>,
         again: u32,
         config: Option<RunConfig>,
     }
@@ -1804,6 +1902,9 @@ mod tests {
             seen.ticks += 1;
             if let Some(phase) = seen.phase {
                 self.view.phase = phase;
+            }
+            if let Some(told) = seen.told {
+                (self.view.world.score, self.view.world.over) = told;
             }
         }
         fn view(&self) -> &View {
@@ -1840,6 +1941,241 @@ mod tests {
             seen: seen.clone(),
         }));
         (g, seen)
+    }
+
+    /// A game somebody else runs, seen by one who joined it.
+    struct Joined {
+        g: Game,
+        seen: Rc<RefCell<Seen>>,
+    }
+
+    const NIGHT: u32 = 18_000;
+    const FELL: End = End::Fell(sev_sim::FinalBlow {
+        player: 1,
+        kind: sev_sim::ZombieKind::Shuffler,
+        shape: sev_sim::Shape::Whole,
+        attack: sev_sim::AttackKind::Swat,
+    });
+
+    impl Joined {
+        fn new(scenario: Scenario) -> Joined {
+            let (mut g, seen) = co_op(Phase::Lobby);
+            let mut view = idle_view(&g.save, Place::Fair);
+            (view.phase, view.me) = (Phase::Lobby, 1);
+            view.config = RunConfig {
+                scenario,
+                players: 2,
+                ..RunConfig::default()
+            };
+            let own = view.world.players[0].clone();
+            view.world.players.push(own);
+            g.run = Some(Box::new(Fake {
+                view,
+                seen: seen.clone(),
+            }));
+            Joined { g, seen }
+        }
+        /// `frames` pictures, each `dt` seconds after the last.
+        fn pass(&mut self, phase: Phase, frames: u32, dt: f32) {
+            self.seen.borrow_mut().phase = Some(phase);
+            for _ in 0..frames {
+                self.g.frame(&FrameIn {
+                    dt,
+                    size_px: SIZE,
+                    native_ppp: 2.625,
+                    mm_per_px: 0.06,
+                    insets: Insets::default(),
+                });
+            }
+        }
+        fn starts(&mut self) {
+            self.pass(Phase::Lobby, 2, 0.1);
+            self.pass(Phase::Countdown(1.0), 3, 1.0);
+        }
+        fn says(&mut self, ticks: u32, passages: u32, over: Option<End>) {
+            self.seen.borrow_mut().told = Some((Score { ticks, passages }, over));
+        }
+        fn ends(&mut self, ticks: u32, passages: u32, over: End) {
+            self.says(ticks, passages, Some(over));
+            self.pass(Phase::Results, 3, 0.1);
+        }
+        /// Lanterns, the best night, and the longest Endless with its score.
+        fn kept(&self) -> (u8, u32, u32, u32) {
+            let best = self.g.save.best(Place::Fair);
+            (
+                self.g.save.lanterns_at(PLACE),
+                best.night,
+                best.time,
+                best.score,
+            )
+        }
+    }
+
+    /// Whatever happens to somebody honest, they keep all they have won.
+    #[test]
+    fn whoever_joined_keeps_what_they_have_won() {
+        let whole = (0b111, 3280, 0, 0);
+        let away = |left| Phase::Waiting { seat: 0, left };
+        type Night = fn(&mut Joined);
+        let nights: [(&str, Night); 5] = [
+            ("nothing happens", |j| j.pass(Phase::Playing, 300, 1.0)),
+            ("a pause", |j| {
+                j.pass(Phase::Playing, 100, 1.0);
+                j.pass(Phase::Paused { by: 0 }, 500, 1.0);
+                j.pass(Phase::Resuming(1.0), 3, 1.0);
+                j.pass(Phase::Playing, 200, 1.0);
+            }),
+            ("a slow phone", |j| j.pass(Phase::Playing, 600, 0.5)),
+            ("the first ten seconds and some more are missed", |j| {
+                j.pass(Phase::Connecting, 10, 1.0);
+                j.pass(Phase::Playing, 288, 1.0);
+            }),
+            ("a clock that is a little slow", |j| {
+                j.pass(Phase::Playing, 299, 0.99)
+            }),
+        ];
+        for (what, night) in nights {
+            let mut j = Joined::new(Scenario::Night);
+            j.starts();
+            night(&mut j);
+            // The results may be there a moment before it is told how it ended.
+            j.says(NIGHT, 7, None);
+            j.pass(Phase::Results, 3, 0.1);
+            j.ends(NIGHT, 7, End::Bell);
+            assert_eq!(j.kept(), whole, "{what}");
+        }
+        // Out of touch three times, and at the end as well.
+        let mut j = Joined::new(Scenario::Night);
+        j.starts();
+        for _ in 0..3 {
+            j.pass(Phase::Playing, 90, 1.0);
+            j.pass(away(5.0), 9, 1.0);
+        }
+        j.ends(NIGHT, 7, End::Bell);
+        assert_eq!(j.kept(), whole, "out of touch");
+        // In the background, where nothing is drawn.
+        let mut j = Joined::new(Scenario::Night);
+        j.starts();
+        j.pass(Phase::Playing, 250, 1.0);
+        j.g.background();
+        (0..50).for_each(|_| assert!(j.g.background_tick(1.0)));
+        j.g.foreground();
+        j.ends(NIGHT, 7, End::Bell);
+        assert_eq!(j.kept(), whole, "in the background");
+        // Stopped by the phone twice, while two others play on.
+        let mut j = Joined::new(Scenario::Night);
+        j.starts();
+        for _ in 0..2 {
+            j.pass(Phase::Playing, 139, 1.0);
+            j.g.was_stopped(11.0);
+        }
+        j.ends(NIGHT, 7, End::Bell);
+        assert_eq!(j.kept(), whole, "stopped by the phone");
+        // Endless, and one game after another.
+        let mut j = Joined::new(Scenario::Run);
+        for (seconds, passages) in [(400, 19), (700, 30), (100, 2)] {
+            j.starts();
+            j.pass(Phase::Playing, seconds, 1.0);
+            j.ends(seconds * 60, passages, FELL);
+        }
+        assert_eq!(j.kept(), (0, 0, 700, 7000 + 30 * 40));
+    }
+
+    /// The host may say what it likes: no record is longer than the game was here.
+    #[test]
+    fn a_host_cannot_make_up_records_for_the_others() {
+        for scenario in [Scenario::Night, Scenario::Run] {
+            let mut j = Joined::new(scenario);
+            j.starts();
+            j.pass(Phase::Playing, 20, 1.0);
+            j.ends(u32::MAX, u32::MAX, End::Bell);
+            let (lanterns, night, time, score) = j.kept();
+            assert_eq!(lanterns, 0, "no bell after twenty seconds");
+            assert!(
+                time <= 36 && night.max(score) <= 36 * 10 + 3 * 40,
+                "{:?}",
+                j.kept()
+            );
+        }
+        // A bell that comes too early, with figures that fit.
+        let mut j = Joined::new(Scenario::Night);
+        j.starts();
+        j.pass(Phase::Playing, 20, 1.0);
+        j.ends(20 * 60, 0, End::Bell);
+        assert_eq!(j.kept(), (0, 200, 0, 0));
+        // Nor does a phone that slept for an hour have an hour in it.
+        let mut j = Joined::new(Scenario::Run);
+        j.starts();
+        j.pass(Phase::Playing, 20, 1.0);
+        j.g.was_stopped(3600.0);
+        j.ends(3600 * 60, 0, FELL);
+        assert!(j.kept().2 <= 51, "{:?}", j.kept());
+        // The try-out is nobody else's business.
+        let mut j = Joined::new(Scenario::Tryout);
+        j.starts();
+        j.pass(Phase::Playing, 60, 1.0);
+        j.ends(3600, 2, FELL);
+        assert_eq!(j.g.save, game(None).save);
+    }
+
+    /// Results are only taken from a game this phone was in, once, and as they were first told.
+    #[test]
+    fn results_count_once_and_only_after_a_game() {
+        let fresh = game(None).save;
+        // From the room or the countdown straight to the results.
+        for scenario in [Scenario::Night, Scenario::Run] {
+            let mut j = Joined::new(scenario);
+            j.pass(Phase::Lobby, 100, 1.0);
+            j.ends(NIGHT, 7, End::Bell);
+            assert_eq!(j.g.save, fresh);
+            j.starts();
+            j.ends(NIGHT, 7, End::Bell);
+            assert_eq!(j.g.save, fresh, "before it began");
+            // A game that was broken off leaves nothing for the next one either.
+            j.starts();
+            j.pass(Phase::Playing, 300, 1.0);
+            j.pass(Phase::Interrupted, 3, 1.0);
+            j.starts();
+            j.ends(NIGHT, 7, End::Bell);
+            assert_eq!(j.g.save, fresh);
+            // Nor does one that was left.
+            j.starts();
+            j.pass(Phase::Playing, 300, 1.0);
+            j.g.leave();
+            assert!(j.g.shared.is_none() && j.g.run.is_none());
+            j.pass(Phase::Results, 3, 1.0);
+            assert_eq!(j.g.save, fresh, "after leaving");
+        }
+        // Second thoughts, before and after it is told how it ended.
+        for (scenario, once) in [
+            (Scenario::Night, (0b011, 3000, 0, 0)),
+            (Scenario::Run, (0, 0, 300, 3000)),
+        ] {
+            let mut j = Joined::new(scenario);
+            j.starts();
+            j.pass(Phase::Playing, 300, 1.0);
+            j.says(NIGHT, 0, None);
+            j.pass(Phase::Results, 2, 0.1);
+            j.ends(NIGHT + 600, 9, End::Bell);
+            assert_eq!(j.kept(), once);
+            j.g.save = fresh.clone();
+            j.ends(NIGHT + 900, 12, End::Bell);
+            assert_eq!(j.g.save, fresh, "{scenario:?} is written down once");
+        }
+        // Another place or another way to play, named in the middle of it.
+        let mut j = Joined::new(Scenario::Night);
+        j.starts();
+        j.pass(Phase::Playing, 200, 1.0);
+        let other = RunConfig {
+            place: Place::Bath,
+            scenario: Scenario::Run,
+            ..RunConfig::default()
+        };
+        j.g.run.as_mut().unwrap().set_config(other);
+        j.pass(Phase::Playing, 100, 1.0);
+        j.ends(NIGHT, 7, End::Bell);
+        assert_eq!(j.kept(), (0b111, 3280, 0, 0));
+        assert_eq!(j.g.save.best(Place::Bath), Best::default());
     }
 
     #[test]
@@ -2172,16 +2508,34 @@ mod tests {
 
     #[test]
     fn a_guest_keeps_lanterns_won_where_they_have_never_been() {
-        let (mut g, seen) = co_op(Phase::Results);
+        let (mut g, seen) = co_op(Phase::Playing);
         assert!(!g.save.open(Place::Bath));
         let mut view = idle_view(&g.save, Place::Bath);
-        view.phase = Phase::Results;
+        view.phase = Phase::Playing;
         view.config.scenario = Scenario::Night;
         view.seats.push(view.seats[0].clone());
         view.world.players.push(view.world.players[0].clone());
         view.me = 1;
-        view.world.over = Some(End::Bell);
-        g.run = Some(Box::new(Fake { view, seen }));
+        let night = Score {
+            ticks: NIGHT,
+            passages: 0,
+        };
+        g.run = Some(Box::new(Fake {
+            view,
+            seen: seen.clone(),
+        }));
+        // They have been in it from beginning to end.
+        for _ in 0..300 {
+            g.frame(&FrameIn {
+                dt: 1.0,
+                size_px: SIZE,
+                native_ppp: 2.625,
+                mm_per_px: 0.06,
+                insets: Insets::default(),
+            });
+        }
+        seen.borrow_mut().phase = Some(Phase::Results);
+        seen.borrow_mut().told = Some((night, Some(End::Bell)));
         run(&mut g, 2);
         assert_eq!(g.save.lanterns_at(place_key(Place::Bath)) & 1, 1);
         assert_eq!(g.save.lantern_count(), 2);

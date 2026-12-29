@@ -109,7 +109,7 @@ pub fn draw(world: &World, focus: Vec2, how: How, out: &mut Vec<Decal>, whose: &
     let fill = |at: u32| (1.0 - at.saturating_sub(world.tick) as f32 / FILLS as f32).clamp(0.01, 1.0);
     for w in &world.ways {
         let points = points(w);
-        if points.len() < 2 || world.tick >= w.from + w.ticks as u32 {
+        if points.len() < 2 || world.tick >= w.from.saturating_add(w.ticks as u32) {
             continue;
         }
         let Some(near) = strength(distance_to(points, focus)) else { continue };

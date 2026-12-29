@@ -413,7 +413,9 @@ impl Score {
         self.ticks / TICK_HZ
     }
     pub fn total(self, passages_count: bool) -> u32 {
-        10 * self.seconds() + if passages_count { 40 * self.passages } else { 0 }
+        // What a host tells may be any number.
+        let passages = if passages_count { self.passages } else { 0 };
+        passages.saturating_mul(40).saturating_add(10 * self.seconds())
     }
 }
 

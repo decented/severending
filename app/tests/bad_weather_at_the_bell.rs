@@ -220,9 +220,10 @@ fn evening(round: u64, end: Option<u32>) -> u32 {
     let kept = |g: &Game, p| (g.save.lanterns_at(place_key(p)), g.save.best(p));
     assert_eq!(phase(&g), Phase::Results, "round {round}");
     assert_eq!(kept(&g, Place::Bath).0, 0, "lanterns where nobody has been");
+    assert_eq!(kept(&g, Place::Bath).1.night, 0, "nor a night");
     let won = kept(&g, Place::Fair);
     let nothing = kept(&g, Place::Bath);
-    assert_ne!(won.0, 0);
+    assert_ne!(won.1.night, 0);
     assert_eq!(g.place(), Place::Fair);
     // It stays there until its player has seen enough.
     (0..600).for_each(|_| step(&mut host, &mut other, &mut g, &mut relay));
@@ -263,6 +264,6 @@ fn evening(round: u64, end: Option<u32>) -> u32 {
     }
     (0..60).for_each(|_| step(&mut host, &mut other, &mut g, &mut relay));
     assert_eq!(kept(&g, Place::Fair), won, "the first night is left alone");
-    assert_ne!(kept(&g, Place::Bath).0, 0);
+    assert_ne!(kept(&g, Place::Bath).1.night, 0);
     end
 }

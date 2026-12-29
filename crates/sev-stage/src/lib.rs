@@ -249,7 +249,7 @@ impl Stage {
         } else {
             let world = &view.world;
             // A new run, or a jump back in time: nobody is who they were.
-            if world.tick + 30 < self.tick || (self.over.is_some() && world.over.is_none()) {
+            if world.tick.saturating_add(30) < self.tick || (self.over.is_some() && world.over.is_none()) {
                 self.start_over();
             }
             for w in self.bump_wait.iter_mut().flatten() {
@@ -361,6 +361,7 @@ impl Stage {
         self.cues.hush();
         self.over = None;
         self.rests.clear();
+        self.set_out.clear();
         self.moan_wait = 2.0;
         self.bump_wait = Default::default();
         self.camera.ease = 0.0;
@@ -910,6 +911,10 @@ impl Stage {
             let rig = &self.zombies[rig::body(rig::halves(p))];
             let homeward = p.homeward && matches!(p.mind, Mind::Roam) && goes_on;
             if a.bound_for_home(homeward) && self.set_out.iter().all(|s| s.0 != p.id) {
+                // While the game stands still nobody is taken off by their time, and a host could name others for ever: then the first one goes.
+                if self.set_out.len() >= tune::CEILING {
+                    self.set_out.remove(0);
+                }
                 self.set_out.push((p.id, 0.0));
                 a.perk_up();
                 let at = flat(p.pos);

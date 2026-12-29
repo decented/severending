@@ -166,7 +166,7 @@ impl Tips {
                         ..lob
                     })
                 }
-                None if world.tick + 1 < lob.lands => {
+                None if world.tick.saturating_add(1) < lob.lands => {
                     now.unsaid = true;
                     self.drop_now();
                 }
@@ -486,7 +486,7 @@ fn others(ui: &Ui, camera: &Camera, view: &View, now: &Now) -> Vec<Rect> {
     {
         all.push(body(p.pos, 0.7, 2.0));
         let ways = world.ways.iter().filter(|w| w.piece == p.id);
-        for w in ways.filter(|w| world.tick < w.from + w.ticks as u32) {
+        for w in ways.filter(|w| world.tick < w.from.saturating_add(w.ticks as u32)) {
             for leg in w.points[..(w.count as usize).min(w.points.len())].windows(2) {
                 let steps = (leg[0].distance(leg[1]) * 2.0).ceil().max(1.0) as usize;
                 all.extend(strip(ui, camera, [leg[0], leg[1]], w.half, 0.0, steps));

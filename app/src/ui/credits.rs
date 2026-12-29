@@ -169,6 +169,9 @@ mod tests {
             assert!(LICENCES.contains(name), "{name}");
         }
         assert!(LICENCES.contains("Apache License") && LICENCES.contains("SIL OPEN FONT"));
+        // Its own, and that of its music and sound.
+        assert!(LICENCES.contains("Severending: MIT") && LICENCES.contains("(c) 2026 decented"));
+        assert!(LICENCES.contains("Attribution 4.0 International"));
     }
 
     #[test]

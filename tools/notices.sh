@@ -43,7 +43,7 @@ common = os.environ.get("STANDARD_DIR", "/usr/share/common-licenses")
 STANDARD = {n: os.path.join(common, n) for n in ("Apache-2.0", "CC0-1.0")}
 FILES = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)", re.I)
 
-libraries, texts, missing = [], {}, []
+own, libraries, texts, missing = [], [], {}, []
 
 def add(who, body):
     key = " ".join(body.split())
@@ -84,6 +84,16 @@ for key in sorted(linked):
     authors = ", ".join(re.sub(r"\s*<[^>]*>", "", a) for a in p.get("authors", []))
     libraries.append("%s: %s%s" % (who, licence, "\nby " + authors if authors else ""))
 
+# The game itself, and its music and sound.
+for name, path, licence in (("Severending", "LICENSE", "MIT"),
+                            ("Music and sound of Severending", "crates/sev-audio/assets/CC-BY-4.0.txt", "CC-BY-4.0, https://creativecommons.org/licenses/by/4.0/")):
+    f = os.path.join(repo, path)
+    if os.path.isfile(f):
+        own.append(name + ": " + licence + "\nby Decented")
+        add(name, read(f))
+    else:
+        missing.append(name)
+
 # What is in the app and is not a crate.
 for name, path in (("Lilita One (font)", "lilita-one"), ("Exo 2 (font)", "exo2")):
     f = os.path.join(repo, "app/assets/fonts", path, "OFL.txt")
@@ -114,7 +124,7 @@ if missing:
     sys.exit("No licence text for:\n  " + "\n  ".join(missing))
 
 rule = "-" * 40
-parts = ["Licences", "", "The game uses the work of others, each under its own licence.", ""]
+parts = ["Licences", "", "\n".join(own), "", "The game uses the work of others, each under its own licence.", ""]
 parts += ["\n".join(libraries)]
 for body, who in sorted(texts.values(), key=lambda t: t[1]):
     parts += ["", rule, "For: " + ", ".join(sorted(set(who))), rule, "", body]
