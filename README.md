@@ -141,8 +141,9 @@ why `the_stress_scene_is_cheap` fails. Results are in `docs/measurements`.
 - Whoever opens the room runs the game for everybody, and the other phones believe it, in their records as well. With a changed app
   somebody could give those who join all three lanterns and the best possible night after a moment in the game, and in Endless any time
   and any score. That would stay in their records. Join rooms of people you know, over Bluetooth as well.
-- What you win in somebody else's room counts if your phone was in the running game at all, even if it missed the beginning. If it lost
-  touch just before every stretch of play and was only back for the results, nothing is kept.
+- What you win in somebody else's room is kept if your phone was in the running game and gets its results, even if it missed the
+  beginning or had already shown that the game was broken off. If it lost touch just before every stretch of play and was only back
+  for the results, nothing is kept.
 - Everybody in a shared game needs the same version. After an update, all players have to update before they can play together
   again.
 

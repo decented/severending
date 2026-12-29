@@ -1,5 +1,6 @@
 //! What a phone that joined has in its records afterwards, over the real session, with the save read again from the disk: what somebody honest has
-//! played counts even if they missed the beginning, a game they were never in counts for nothing, and for the rest the host is believed.
+//! played counts even if they missed the beginning or had given up in between, a game they were never in counts for nothing, and for the rest the host is
+//! believed.
 
 use sev_net::{Guest, Phase, Room, Session, View};
 use sev_sim::{lanterns, End, Event, PlayerInput, RunConfig, Scenario, Score, TICK_HZ};
@@ -19,13 +20,14 @@ use std::time::Duration;
 
 const DT: f32 = 1.0 / 60.0;
 
-/// Between one phone and the host: passes everything on, or nothing.
+/// Between one phone and the host: passes everything on, or nothing, or holds back what the host says until it is let go.
 struct Relay {
     near: UdpSocket,
     far: UdpSocket,
     phone: Option<SocketAddr>,
     host: SocketAddr,
     up: bool,
+    held: Option<Vec<Vec<u8>>>,
 }
 
 impl Relay {
@@ -41,6 +43,7 @@ impl Relay {
             phone: None,
             host,
             up: true,
+            held: None,
         }
     }
     fn pump(&mut self) {
@@ -52,9 +55,16 @@ impl Relay {
             }
         }
         while let Ok((n, _)) = self.far.recv_from(&mut b) {
-            if let (true, Some(to)) = (self.up, self.phone) {
+            if let Some(held) = &mut self.held {
+                held.push(b[..n].to_vec());
+            } else if let (true, Some(to)) = (self.up, self.phone) {
                 let _ = self.near.send_to(&b[..n], to);
             }
+        }
+    }
+    fn let_go(&mut self) {
+        for words in self.held.take().unwrap() {
+            let _ = self.near.send_to(&words, self.phone.unwrap());
         }
     }
 }
@@ -63,9 +73,9 @@ impl Relay {
 struct Seat(Session, Option<Bot>);
 
 impl Seat {
-    fn step(&mut self) {
-        let input = self.1.as_mut().map(|b| b.input(self.0.view(), DT));
-        self.0.update(DT, input.unwrap_or_default());
+    fn step(&mut self, dt: f32) {
+        let input = self.1.as_mut().map(|b| b.input(self.0.view(), dt));
+        self.0.update(dt, input.unwrap_or_default());
     }
 }
 
@@ -74,11 +84,12 @@ struct Joined {
     seat: Seat,
     view: View,
     lie: Rc<Cell<Option<Score>>>,
+    dt: Rc<Cell<f32>>,
 }
 
 impl Run for Joined {
     fn update(&mut self, _: f32, _: PlayerInput) {
-        self.seat.step();
+        self.seat.step(self.dt.get());
         self.view = self.seat.0.view().clone();
         if let Some(score) = self.lie.get() {
             self.view.phase = Phase::Results;
@@ -120,6 +131,8 @@ struct Table {
     g: Game,
     dir: PathBuf,
     lie: Rc<Cell<Option<Score>>>,
+    /// Seconds from one picture to the next on the phone.
+    dt: Rc<Cell<f32>>,
     /// Pictures in which the phone was in the running game.
     playing: u32,
     n: u32,
@@ -128,6 +141,12 @@ struct Table {
 impl Table {
     /// Everybody is in the room and ready: a host, `others` and the phone that is looked at, behind the relay.
     fn new(port: u16, seed: u64, others: usize, able: bool) -> Table {
+        let mut t = Table::open(port, seed, others, able);
+        t.begin(2 + others);
+        t
+    }
+
+    fn open(port: u16, seed: u64, others: usize, able: bool) -> Table {
         let bot = || able.then(Bot::default);
         let config = RunConfig {
             scenario: Scenario::Night,
@@ -149,25 +168,25 @@ impl Table {
         std::fs::create_dir_all(&dir).unwrap();
         let (desktop, silent) = (Box::new(Desktop), Audio::silent());
         let mut g = Game::new(opts, Some(dir.clone()), &models, desktop, silent);
-        let lie = Rc::new(Cell::new(None));
+        let (lie, dt) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(DT)));
         g.run = Some(Box::new(Joined {
             view: session.view().clone(),
             seat: Seat(session, bot()),
             lie: lie.clone(),
+            dt: dt.clone(),
         }));
         let join = |_| Seat(Session::join_wifi(person("Otter"), &Room::at(addr)), bot());
-        let mut t = Table {
+        Table {
             host: Seat(host, bot()),
             others: (0..others).map(join).collect(),
             relay,
             g,
             dir,
             lie,
+            dt,
             playing: 0,
             n: 0,
-        };
-        t.begin(2 + others);
-        t
+        }
     }
 
     fn begin(&mut self, seats: usize) {
@@ -184,7 +203,7 @@ impl Table {
 
     fn step(&mut self) {
         for s in std::iter::once(&mut self.host).chain(&mut self.others) {
-            s.step();
+            s.step(DT);
             s.0.drain_events();
         }
         self.relay.pump();
@@ -241,6 +260,21 @@ impl Table {
         true
     }
 
+    /// In a pause the phone is out of touch. What it asks after seven seconds gets through, and the answer is on its way until it has given up at ten:
+    /// then it is back in the game that it has just been told is broken off.
+    fn is_let_in_after_giving_up(&mut self) {
+        // Its next try is due as it gives up, and would be the same moment with even pictures. These leave two between.
+        self.dt.set(0.016);
+        self.relay.up = false;
+        self.until(|t| matches!(t.phase(), Phase::Waiting { seat: 0, left } if left < 3.5));
+        (self.relay.up, self.relay.held) = (true, Some(Vec::new()));
+        self.until(|t| t.phase() == Phase::Interrupted);
+        self.relay.let_go();
+        (0..10).for_each(|_| self.step());
+        assert_eq!(self.phase(), Phase::Paused { by: 0 }, "not let in");
+        self.dt.set(DT);
+    }
+
     /// The lanterns and the best night, as they are found when the app is opened again.
     fn on_disk(&self) -> (u8, u32) {
         let save = Save::load(&self.dir);
@@ -288,6 +322,139 @@ fn whoever_missed_the_beginning_keeps_the_night() {
     });
     assert!(lasted, "no night was lasted");
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Near the end of a night the phone gives up in a pause and is let in again after all. Then it misses what is left and is back for the results: it has
+/// been in that game, so the night is theirs. Being told of the end again adds nothing.
+#[test]
+fn whoever_gave_up_and_came_back_to_the_same_game_keeps_the_night() {
+    let mut wrong = Vec::new();
+    let lasted = (0..8).any(|k| {
+        let mut t = Table::new(41_441 + k, 11 + k as u64, 1, true);
+        t.until(|t| t.ticks() >= 296 * TICK_HZ || t.over());
+        if t.over() {
+            return false;
+        }
+        t.host.0.pause();
+        t.until(|t| t.phase() == Phase::Paused { by: 0 });
+        let played = t.playing;
+        t.is_let_in_after_giving_up();
+        t.host.0.resume();
+        t.until(|t| matches!(t.phase(), Phase::Resuming(left) if left < 0.2));
+        t.relay.up = false;
+        t.until(Table::over);
+        assert!(matches!(t.phase(), Phase::Waiting { seat: 0, .. }));
+        t.relay.up = true;
+        t.until(|t| t.phase() == Phase::Results);
+        (0..60).for_each(|_| t.step());
+        assert_eq!(t.playing, played, "it was in the running game again");
+        let (won, kept) = (t.won(), t.on_disk());
+        let what = format!(
+            "{} s, {} s of them here: {won:?} won, {kept:?} kept",
+            t.ticks() / TICK_HZ,
+            played / TICK_HZ
+        );
+        println!("{what}");
+        for _ in 0..2 {
+            t.relay.up = false;
+            (0..3 * TICK_HZ).for_each(|_| t.step());
+            t.relay.up = true;
+            (0..5 * TICK_HZ).for_each(|_| t.step());
+            assert_eq!(t.on_disk(), kept, "told again");
+        }
+        if kept != won {
+            wrong.push(what);
+        }
+        won.0 != 0
+    });
+    assert!(lasted, "no night was lasted");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The phone was in one game and gave it up. It goes along to the next one, misses every stretch of play there and is back for the results: having been
+/// in the last game does not count for this one.
+#[test]
+fn a_game_that_was_given_up_does_not_count_for_the_next() {
+    let mut t = Table::new(41_451, 11, 1, false);
+    t.until(|t| t.ticks() >= 10 * TICK_HZ);
+    t.relay.up = false;
+    t.until(|t| t.phase() == Phase::Interrupted);
+    assert!(!t.over() && t.playing > 500);
+    t.relay.up = true;
+    t.until(Table::over);
+    (0..120).for_each(|_| t.step());
+    assert_eq!(
+        t.phase(),
+        Phase::Interrupted,
+        "the others went on without it"
+    );
+    assert_eq!(t.on_disk(), (0, 0));
+    t.host.0.play_again();
+    t.others[0].0.play_again();
+    t.g.run.as_mut().unwrap().play_again();
+    t.begin(3);
+    while t.misses(8.0) {}
+    t.until(|t| t.phase() == Phase::Results);
+    (0..60).for_each(|_| t.step());
+    println!("the next one: {:?} won, {:?} kept", t.won(), t.on_disk());
+    assert_eq!(t.playing, 0, "it was in the next game");
+    assert!(t.won().1 > 0);
+    assert_eq!(t.on_disk(), (0, 0));
+}
+
+/// Somebody leaves in the middle of a game and joins the same room again. They get in when it is over, and its results are not shown to them or kept.
+#[test]
+fn whoever_joins_at_the_results_keeps_nothing() {
+    let mut t = Table::new(41_452, 11, 1, false);
+    t.until(|t| t.ticks() >= 10 * TICK_HZ);
+    t.g.run.as_mut().unwrap().leave();
+    (0..30).for_each(|_| t.step());
+    t.relay = Relay::new(t.relay.host);
+    let near = t.relay.near.local_addr().unwrap();
+    let session = Session::join_wifi(person("Swift"), &Room::at(near));
+    t.g.run = Some(Box::new(Joined {
+        view: session.view().clone(),
+        seat: Seat(session, None),
+        lie: t.lie.clone(),
+        dt: t.dt.clone(),
+    }));
+    t.until(|t| {
+        assert_eq!(t.phase(), Phase::Connecting);
+        t.over()
+    });
+    t.until(|t| {
+        assert_ne!(t.phase(), Phase::Results);
+        t.phase() == Phase::Lobby
+    });
+    for _ in 0..5 * TICK_HZ {
+        t.step();
+        assert_eq!(t.phase(), Phase::Lobby);
+    }
+    assert!(t.over() && t.won().1 > 0);
+    assert_eq!(t.on_disk(), (0, 0));
+}
+
+/// The try-out is for one: no room can be opened for it, and none that is open can be turned into one.
+#[test]
+fn nobody_can_join_a_tryout() {
+    let tryout = RunConfig {
+        scenario: Scenario::Tryout,
+        ..RunConfig::default()
+    };
+    assert!(Session::host_wifi_on(person("Heron"), tryout, 41_453).is_err());
+    let mut t = Table::open(41_454, 11, 0, false);
+    t.host.0.set_config(tryout);
+    t.begin(2);
+    t.host.0.set_config(tryout);
+    t.until(|t| t.over() && t.phase() == Phase::Results);
+    (0..60).for_each(|_| t.step());
+    assert_eq!(
+        t.g.run.as_ref().unwrap().view().config.scenario,
+        Scenario::Night
+    );
+    assert!(t.won().1 > 0);
+    assert_eq!(t.on_disk(), t.won());
+    assert!(Save::load(&t.dir).tryout_best() == Save::default().tryout_best());
 }
 
 /// It loses the link just before every stretch of play, and hears of the end only from the results. Nothing here says that they have been in it, so it
