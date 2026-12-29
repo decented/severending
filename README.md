@@ -138,10 +138,11 @@ why `the_stress_scene_is_cheap` fails. Results are in `docs/measurements`.
   that happened a little more often in 0.4.0 than in 0.3.0. Move closer together.
 - On a very poor Bluetooth connection, an arm that was thrown can jump for a moment on the phone that joined, after it has landed or
   when the throw is broken off. It hurts nobody then.
-- Whoever opens the room runs the game for everybody. The other phones keep no best score or lantern that the rules do not allow for
-  the time the game went on there; up to fifteen seconds are added at the start and after each pause, as word of it can come late.
-  Somebody with a changed app could still give them an easy game, or one that only looks like a game. Join rooms of people you know,
-  over Bluetooth as well.
+- Whoever opens the room runs the game for everybody, and the other phones believe it, in their records as well. With a changed app
+  somebody could give those who join all three lanterns and the best possible night after a moment in the game, and in Endless any time
+  and any score. That would stay in their records. Join rooms of people you know, over Bluetooth as well.
+- What you win in somebody else's room counts if your phone was in the running game at all, even if it missed the beginning. If it lost
+  touch just before every stretch of play and was only back for the results, nothing is kept.
 - Everybody in a shared game needs the same version. After an update, all players have to update before they can play together
   again.
 

@@ -9,8 +9,9 @@ use severending::game::{FrameIn, Game, Insets};
 use severending::net_glue::Run;
 use severending::platform::Desktop;
 use severending::render_glue::library;
-use severending::settings::place_key;
+use severending::settings::{place_key, Save};
 use std::net::{SocketAddr, UdpSocket};
+use std::path::PathBuf;
 use std::time::Duration;
 
 const DT: f32 = 1.0 / 60.0;
@@ -86,6 +87,13 @@ impl Run for Won {
     }
 }
 
+/// Where one phone keeps its save.
+fn folder(port: u16) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("severending-away-{}-{port}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 fn person(name: &str) -> Guest {
     Guest {
         name: name.into(),
@@ -121,12 +129,13 @@ fn evening(port: u16, end: Option<u32>, longer: u32) -> u32 {
     let mut relay = Relay::new(addr);
     let session = Session::join_wifi(person("Crane"), &Room::at(relay.near.local_addr().unwrap()));
     let (models, _) = library(Place::Fair);
+    let dir = folder(port);
     let mut g = Game::new(
         Options {
             seed: Some(5),
             ..Options::default()
         },
-        None,
+        Some(dir.clone()),
         &models,
         Box::new(Desktop),
         Audio::silent(),
@@ -171,6 +180,7 @@ fn evening(port: u16, end: Option<u32>, longer: u32) -> u32 {
         while host.view().phase != Phase::Results {
             step(&mut host, &mut other, &mut g, &mut relay);
         }
+        std::fs::remove_dir_all(&dir).unwrap();
         return host.view().world.tick;
     };
     while host.view().world.tick + 60 < end {
@@ -208,6 +218,15 @@ fn evening(port: u16, end: Option<u32>, longer: u32) -> u32 {
     assert_eq!(kept(Place::Bath).0, 0, "lanterns where nobody has been");
     assert_eq!(kept(Place::Bath).1.night, 0, "nor a night");
     assert_ne!(kept(Place::Fair).1.night, 0);
+    // Out of touch once more and told of it again: nothing is added, and that is what is found when the app is opened again.
+    let once = g.save.clone();
+    relay.up = false;
+    (0..300).for_each(|_| step(&mut host, &mut other, &mut g, &mut relay));
+    relay.up = true;
+    (0..360).for_each(|_| step(&mut host, &mut other, &mut g, &mut relay));
+    assert_eq!(g.save, once);
+    assert_eq!(Save::load(&dir), once);
+    std::fs::remove_dir_all(&dir).unwrap();
     end
 }
 
@@ -235,7 +254,8 @@ fn another_game(port: u16, in_the_middle: bool) {
         ..Options::default()
     };
     let (desktop, silent) = (Box::new(Desktop), Audio::silent());
-    let mut g = Game::new(opts, None, &models, desktop, silent);
+    let dir = folder(port);
+    let mut g = Game::new(opts, Some(dir.clone()), &models, desktop, silent);
     let mut results = 0;
     let mut n = 0;
     // With everybody idle a night is over within a minute.
@@ -305,4 +325,8 @@ fn another_game(port: u16, in_the_middle: bool) {
     );
     assert_eq!(g.save.best(Place::Fair).night, 0);
     assert_eq!(g.save.lanterns_at(place_key(Place::Fair)), 0);
+    let found = Save::load(&dir);
+    assert_eq!(found.best(Place::Fair).night, 0);
+    assert_eq!(found.lantern_count(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
