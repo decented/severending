@@ -235,7 +235,13 @@ fn a_competent_player_is_never_left_alone() {
             // Or it has begun, and one of its three found no place on their feet when due.
             let held_up = |t: f32| r.no_place.iter().any(|n| (t..t + 2.0 * PARADE_STEP + 0.1).contains(n));
             let begun = r.came.iter().any(|c| (rush - 1.0..rush + 1.0).contains(&c.0) && held_up(c.0));
-            assert!(at_the_end || begun || no_room(rush, rush + 1.0), "{who}: no procession before the bell, {:?}", r.rows);
+            // Or a single or the rest of an earlier row came just before it, and those are what was taken for its beginning. Then it is seen by its
+            // steps: three from its moment on with nobody a step before them, or four, which is more than an earlier row can have left.
+            let one_at = |t: f32| r.came.iter().map(|c| c.0).find(|c| (c - t).abs() < 0.06);
+            let steps = |t: f32| std::iter::successors(Some(t), |t| one_at(t + PARADE_STEP)).take(4).count();
+            let mut moment = r.came.iter().map(|c| c.0).filter(|t| (rush - 1.0..rush + 6.0).contains(t));
+            let in_steps = moment.any(|t| steps(t) >= if one_at(t - PARADE_STEP).is_some() { 4 } else { 3 });
+            assert!(at_the_end || in_steps || begun || no_room(rush, rush + 1.0), "{who}: no procession before the bell, {:?}", r.rows);
             // Most come at the end, unless every place is taken then: that is told.
             let full = players == 2 && no_room(rush, NIGHT_LENGTH);
             assert!(r.rush > r.before || full, "{who}: {} at the end, {} before", r.rush, r.before);
