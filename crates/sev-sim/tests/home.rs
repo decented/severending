@@ -1243,7 +1243,13 @@ fn they_run_home_in_every_game() {
                     for e in s.events() {
                         let Event::Homeward { piece, .. } = e else { continue };
                         off += 1;
-                        longest = longest.max(tick - chosen.get(piece).expect("told of and not on its way"));
+                        let Some(since) = chosen.get(piece) else {
+                            // It set out and was bowled over by a Rammer in the same tick: only then it is no longer on its way.
+                            let flung = |e: &Event| matches!(e, Event::Flung { piece: p, .. } if p == piece);
+                            assert!(s.events().iter().any(flung), "{who}: told of at {tick} and not on its way");
+                            continue;
+                        };
+                        longest = longest.max(tick - since);
                     }
                 }
                 println!("{who}: {off} set out, up to {:.1} s after they were chosen", longest as f32 / 60.0);

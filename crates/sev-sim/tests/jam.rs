@@ -200,10 +200,18 @@ fn newcomers_are_counted_by_heads() {
                     freeze(&mut s, last);
                 }
                 let (mut came, mut full_at) = (0, most);
-                for _ in 0..80 * TICK_HZ {
+                let mut known: std::collections::BTreeSet<_> = s.world().pieces.iter().map(|p| p.id).collect();
+                // Its clock was put forward in one go: for a tick it would be as if nobody had stood in all that time, and no places would be kept. So that
+                // tick goes by before the first Rammer and the first Lobber are due. From the next one on both are, at once.
+                s.world_mut().tick = 10 * TICK_HZ;
+                for t in 0..80 * TICK_HZ {
+                    if t == 1 {
+                        s.world_mut().tick = 100 * TICK_HZ;
+                    }
                     stand(&mut s);
                     s.step(&[]);
-                    came += s.events().iter().filter(|e| matches!(e, Event::Arrive { .. })).count();
+                    // Whoever had fallen behind and comes in again is nobody new.
+                    came += s.events().iter().filter(|e| matches!(e, Event::Arrive { piece, .. } if known.insert(*piece))).count();
                     // Whoever has come in stands.
                     let kept = scenario == Scenario::Night && up(&s) > 0 && s.world().score.ticks < 190 * TICK_HZ;
                     full_at = if kept { most - 8 } else { most };

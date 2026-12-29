@@ -34,20 +34,27 @@ fn a_roll_on_the_wet_floor_goes_further_and_is_immune_throughout() {
     };
     let (dry, wet) = (roll(Place::Fair), roll(Place::Bath));
     assert!(wet > dry + 3.0, "{dry} and {wet}");
-    // Something High comes down on them at every moment of it.
+    // Something High comes down on them at every moment of it, along the way measured above, where the floor is open. The same blow at somebody who
+    // stands on that spot hurts, or it would show nothing.
     for after in 0..66u32 {
         let mut s = quiet(Place::Bath, vec2(-6.0, 7.0));
-        s.step(&[act(Action::Roll, 1)]);
-        run(&mut s, after);
+        s.world_mut().players[0].yaw = std::f32::consts::FRAC_PI_2;
+        s.step(&[east(1, Some(Action::Roll))]);
+        for _ in 0..after {
+            s.step(&[east(1, None)]);
+        }
         let at = s.world().players[0].pos;
-        let p = &mut s.world_mut().pieces[0];
-        p.pos = at + vec2(0.0, -1.0);
-        p.mind = Mind::Strike { attack: AttackKind::Swat, t: 0.0, total: 0.15 };
-        (p.aim, p.timer, p.timer2) = (0.0, p.pos.x, p.pos.y);
-        s.step(&[]);
-        let hurt = s.events().iter().any(|e| matches!(e, Event::Hurt { .. }));
+        let struck = |s: &mut Sim| {
+            let p = &mut s.world_mut().pieces[0];
+            p.pos = at + vec2(0.0, -1.0);
+            p.mind = Mind::Strike { attack: AttackKind::Swat, t: 0.0, total: 0.15 };
+            (p.aim, p.timer, p.timer2) = (0.0, p.pos.x, p.pos.y);
+            s.step(&[]);
+            s.events().iter().any(|e| matches!(e, Event::Hurt { .. }))
+        };
+        assert!(struck(&mut quiet(Place::Bath, at)), "{after} ticks in, at {at}: it misses somebody who stands there");
         let rolling = (after + 1) as f32 * DT < WET_ROLL_TIME + WET_ROLL_SLIDE;
-        assert_eq!(hurt, !rolling, "{after} ticks in");
+        assert_eq!(struck(&mut s), !rolling, "{after} ticks in");
     }
 }
 

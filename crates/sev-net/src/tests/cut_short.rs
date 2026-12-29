@@ -9,8 +9,8 @@ use sev_sim::{Event, Place, RunConfig, Scenario};
 
 const SECONDS: u32 = 90;
 
-/// Games in each place over Bluetooth, where about one in 60 is cut short: with four, one version in three is over one in fifty by luck alone, with so
-/// many hardly one in a hundred. They take three minutes of work, by four threads.
+/// Games in each place over a link that loses nothing, where about one in 60 is cut short: with four, one version in three is over one in fifty by luck
+/// alone, with so many hardly one in a hundred.
 const STEADY: u64 = 192;
 
 /// Blows on the host, blows shown to the partner, and those of them that the host had cut short.
@@ -110,7 +110,7 @@ fn few_blows_are_shown_that_the_host_had_cut_short() {
         let mut sum = Blows::default();
         for place in [Place::Fair, Place::Bath] {
             let mut games = seeds(1);
-            if name == "Bluetooth" {
+            if weather.loss == 0.0 {
                 games.end = games.end.max(games.start + STEADY);
             }
             let all = play_all(games, (carrier, weather), place);

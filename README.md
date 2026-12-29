@@ -97,17 +97,15 @@ Copies from before this key (0.1.0, 0.2.0 and the first 0.3.0) have to be uninst
 
 ## Testing it
 
-`cargo test --workspace` runs everything and takes a while. The game is not finished, and 17 tests are known to fail. They mark
+`cargo test --workspace` runs everything and takes a while. The game is not finished, and 13 tests are known to fail. They mark
 open points and are left as they are until those are settled:
 
 - `sev-sim`: `a_competent_player_is_never_left_alone`, `the_stress_scene_is_cheap`, `an_armful_does_not_jump`,
-  `a_crowded_night_joins_only_out_of_reach`, `odd_nights_in_the_fair`, `newcomers_are_counted_by_heads`,
-  `a_roll_on_the_wet_floor_goes_further_and_is_immune_throughout`, `they_run_home_in_every_game`,
-  `hardly_anything_crumbles_with_any_number`, `nothing_ever_stands_still`
+  `a_crowded_night_joins_only_out_of_reach`, `odd_nights_in_the_fair`, `hardly_anything_crumbles_with_any_number` (with 40
+  nights; it passes with `SEV_NIGHTS=400`), `nothing_ever_stands_still`
 - `sev-net`: `a_bump_hardly_puts_anybody_right_over_good_wifi`, `a_bump_hardly_puts_anybody_right_over_bluetooth`,
   `only_what_the_host_decides_puts_the_own_samurai_right`, `a_runner_going_by_hurts_the_guest_only_if_it_touches`,
-  `two_seconds_after_a_change_both_see_the_same`, `whoever_joined_hears_of_their_own_bumps_at_once_and_only_once`,
-  `few_blows_are_shown_that_the_host_had_cut_short`
+  `two_seconds_after_a_change_both_see_the_same`, `whoever_joined_hears_of_their_own_bumps_at_once_and_only_once`
 
 `severending --help` lists the switches. On a phone they work in `DIAG` builds:
 
