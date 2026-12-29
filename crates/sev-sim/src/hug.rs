@@ -32,7 +32,7 @@ pub(crate) struct Hug {
 
 /// On the floor and at rest: what is still flying or tumbling from a blow, or about to fall into the pool, can neither be picked up nor
 /// joined on to.
-fn settled(arena: &Arena, p: &Piece) -> bool {
+pub(crate) fn settled(arena: &Arena, p: &Piece) -> bool {
     p.y < 0.05 && !matches!(p.mind, Mind::Tumble { .. }) && geom::pool_at(arena, p.pos).is_none()
 }
 
@@ -49,14 +49,19 @@ impl Sim {
         self.hugs.slots.iter().enumerate().find_map(|(n, h)| h.filter(|h| h.hugger == hugger).map(|h| (n, h.to)))
     }
 
-    /// Whether a hugger has this piece, or is coming for it.
+    /// Whether a hugger or a Lobber has this piece, or is coming for it.
     pub(crate) fn spoken_for(&self, piece: PieceId) -> bool {
-        self.hugs.slots.iter().flatten().any(|h| h.piece == piece)
+        self.hugs.slots.iter().flatten().any(|h| h.piece == piece) || self.lobs.wants(piece)
     }
 
     /// Whether a hugger has this piece, is coming for it, or is taking something to it.
-    pub(crate) fn wanted(&self, piece: PieceId) -> bool {
+    pub(crate) fn hugged(&self, piece: PieceId) -> bool {
         self.hugs.slots.iter().flatten().any(|h| h.piece == piece || h.other == Some(piece))
+    }
+
+    /// The same, or a Lobber has it or is coming for it.
+    pub(crate) fn wanted(&self, piece: PieceId) -> bool {
+        self.hugged(piece) || self.lobs.wants(piece)
     }
 
     pub(crate) fn at(&self, id: PieceId) -> Option<usize> {
@@ -64,7 +69,7 @@ impl Sim {
     }
 
     /// Lying about, and nobody else's business: not one of a couple, nor on its way home, nor anybody's home.
-    fn loose(&self, p: &Piece) -> bool {
+    pub(crate) fn loose(&self, p: &Piece) -> bool {
         let busy = self.mend_of(p.id).is_some() || self.homes.of(p.id).is_some() || self.homes.awaits(p.id);
         p.shape != Shape::Whole && !out_of_it(p) && !matches!(p.mind, Mind::Arrive { .. }) && !busy
     }
@@ -72,7 +77,10 @@ impl Sim {
     /// Whether two loose pieces can be put together, either way round.
     fn pair(&self, a: &Piece, b: &Piece) -> bool {
         let apart = a.shape != Shape::Whole && b.shape != Shape::Whole;
-        apart && (self.fits(a, b).is_some() || self.fits(b, a).is_some()) && !self.one_hugger_too_many(a, b)
+        apart
+            && (self.fits(a, b).is_some() || self.fits(b, a).is_some())
+            && !self.one_hugger_too_many(a, b)
+            && !self.one_lobber_too_many(a, b)
     }
 
     /// The nearest piece that would go on to this one: its own zombie's, unless a stranger's of the same kind is nearer.
@@ -214,9 +222,10 @@ impl Sim {
                 self.drop_piece(i);
             }
         }
+        self.let_go_of_load(hugger);
     }
 
-    fn drop_piece(&mut self, i: usize) {
+    pub(crate) fn drop_piece(&mut self, i: usize) {
         let ground = self.ground();
         let p = &mut self.world.pieces[i];
         p.pos = geom::collide_on(ground, p.pos, radius_of(p.shape), false, is_big(p.shape));

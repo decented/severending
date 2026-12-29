@@ -660,7 +660,8 @@ fn only_shufflers_sprinters_and_rammers_come() {
                 let act = act_at(s.world().score.ticks);
                 for e in s.events() {
                     let Event::Arrive { kind, .. } = *e else { continue };
-                    if kind == ZombieKind::Rammer {
+                    // Rammers and Lobbers come by dice of their own.
+                    if matches!(kind, ZombieKind::Rammer | ZombieKind::Lobber) {
                         continue;
                     }
                     assert!(matches!(kind, ZombieKind::Shuffler | ZombieKind::Sprinter), "{kind:?} in {place:?} {scenario:?}");

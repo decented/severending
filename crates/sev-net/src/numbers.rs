@@ -57,6 +57,7 @@ numbered! {
     Hop = 14,
     Ram = 15,
     Slam = 16,
+    Throw = 17,
 }
 
 /// What a piece is doing, as it is told.
@@ -74,6 +75,8 @@ pub enum State {
     Away,
     /// On its feet and on its way home.
     Homeward,
+    /// In the air: a Lobber has thrown it.
+    Thrown,
 }
 
 /// Bits of a state: room for 32.
@@ -91,6 +94,7 @@ numbered! {
     Drum = 8,
     Away = 9,
     Homeward = 10,
+    Thrown = 11,
 }
 
 impl State {
@@ -108,6 +112,7 @@ impl State {
             Mind::Held { .. } => State::Held,
             Mind::Drum { .. } => State::Drum,
             Mind::Away { .. } => State::Away,
+            Mind::Thrown { .. } => State::Thrown,
         }
     }
 }
@@ -191,7 +196,7 @@ mod tests {
                 states += 1;
             }
         }
-        assert_eq!((kinds, attacks, states), (1 << KIND, 17, 11));
+        assert_eq!((kinds, attacks, states), (1 << KIND, 18, 12));
     }
 
     /// Events and the last blow are written by a library that counts in the order of the rules' lists. Those numbers are the same ones, so that

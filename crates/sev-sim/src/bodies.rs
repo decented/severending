@@ -51,7 +51,7 @@ impl Body {
         let (big, thrown) = (matches!(p.shape, Shape::Whole | Shape::Upper), matches!(p.mind, Mind::Tumble { .. }));
         let attacks = matches!(p.mind, Mind::WindUp { .. } | Mind::Strike { .. });
         let runs = matches!(p.mind, Mind::Strike { attack, .. } if is_charge(attack));
-        let out = matches!(p.mind, Mind::Held { .. }) || geom::pool_at(arena, p.pos).is_some();
+        let out = matches!(p.mind, Mind::Held { .. } | Mind::Thrown { .. }) || geom::pool_at(arena, p.pos).is_some();
         let small = !big && p.shape != Shape::Legs;
         let rammer = big && p.kind == ZombieKind::Rammer;
         let plants = !small && !rammer && is_planting(&p.mind);
@@ -319,6 +319,10 @@ impl Mark {
     /// What this piece has announced. An arc is no more than the reach of whoever stands there, and is none.
     fn of(p: &Piece, ground: Ground) -> Option<Mark> {
         let (Mind::WindUp { attack, .. } | Mind::Strike { attack, .. }) = p.mind else { return None };
+        // Its circle is not where it stands: see `Sim::stand_apart`.
+        if attack == AttackKind::Throw {
+            return None;
+        }
         if let Some(line) = line_of(p, ground) {
             return Some(Mark::Way(line.path, line.half.max(radius_of(p.shape) + SAMURAI_RADIUS)));
         }
@@ -681,6 +685,8 @@ impl Sim {
         if !is_room_made(ground, &mut self.world.players, &mut self.bodies, &at) {
             self.marks.clear();
             self.marks.extend(self.world.pieces.iter().filter_map(|p| Mark::of(p, ground)));
+            let circle = Footprint::Circle { radius: THROW_RADIUS };
+            self.marks.extend(self.lobs.circles().map(|at| Mark::Print(circle, at, 0.0)));
             look_for_room(ground, &mut self.world.players, &mut self.bodies, &at, &self.marks);
         }
         for ((moved, at), s) in self.made_room.iter_mut().zip(at).zip(&self.world.players) {

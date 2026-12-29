@@ -401,6 +401,7 @@ fn the_acts_the_processions_the_passages_and_the_bell_come_on_time() {
                 ZombieKind::Shuffler => 0.0,
                 ZombieKind::Sprinter => ACTS[1],
                 ZombieKind::Rammer => RAMMER_FIRST.0,
+                ZombieKind::Lobber => LOBBER_FIRST.0,
                 // None of the others is ever sent in.
                 _ => f32::INFINITY,
             };
@@ -409,7 +410,11 @@ fn the_acts_the_processions_the_passages_and_the_bell_come_on_time() {
         // Rows through one gate, a second or so apart: of at least four, or three where there is no room on their feet for more.
         let mut rows = Vec::new();
         for i in 0..arrivals.len() {
-            let (t, _, gate) = arrivals[i];
+            let (t, kind, gate) = arrivals[i];
+            // A Lobber comes by itself, and no row begins with it.
+            if kind == ZombieKind::Lobber {
+                continue;
+            }
             let row: Vec<_> = arrivals[i..].iter().filter(|a| a.2 == gate && a.0 < t + 5.0).collect();
             let least = if room_for_four(players, t, crowd[i]) { 4 } else { PARADE_LEAST as usize };
             if row.len() >= least && rows.last().is_none_or(|l| t - l > 6.0) {

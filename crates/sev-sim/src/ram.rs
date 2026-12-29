@@ -168,18 +168,27 @@ impl Sim {
     }
 
     /// `t` seconds into the wind-up: for the first part of it the line turns with the samurai. If they go down or leave meanwhile, it turns to the nearest
-    /// other it could run at from there; with none the wind-up breaks off.
-    pub(crate) fn point_ram(&mut self, i: usize, t: f32) {
+    /// other it could run at from there; with none the wind-up breaks off. If they LEAVE it needs a place at that other one, like everybody who begins an
+    /// attack: those who were at the first may all turn round in the same tick.
+    pub(crate) fn point_ram(&mut self, i: usize, t: f32, tokens: &mut [u32; MAX_PLAYERS], max_tokens: u32) {
         let (ground, standing) = (self.ground(), self.standing());
-        let p = &mut self.world.pieces[i];
+        let p = &self.world.pieces[i];
         let run = run_of(p.shape);
         if t < run.turns + 0.5 * DT && standing.get(p.target as usize).is_none_or(|s| s.distance(p.pos) > 500.0) {
+            let had = p.target as usize;
+            let left = self.world.players.get(had).is_some_and(|s| !s.connected);
+            if left {
+                tokens[had] = tokens[had].saturating_sub(1);
+            }
             let far = |k: &usize| standing[*k].distance(p.pos);
             let reached = (0..standing.len()).filter(|k| far(k) <= run.timing.range && ram_clear(p, standing[*k], ground));
-            if let Some(k) = reached.min_by(|a, b| far(a).total_cmp(&far(b))) {
-                p.target = k as u8;
+            let free = reached.filter(|k| !left || self.has_turn(p.shape, *k, tokens, max_tokens));
+            if let Some(k) = free.min_by(|a, b| far(a).total_cmp(&far(b))) {
+                self.world.pieces[i].target = k as u8;
+                tokens[k] += left as u32;
             }
         }
+        let p = &mut self.world.pieces[i];
         let to = self.world.players[(p.target as usize).min(self.world.players.len() - 1)].pos - p.pos;
         if t < run_of(p.shape).turns + 0.5 * DT && to.length_squared() > 1e-6 {
             p.aim = yaw_of(to);

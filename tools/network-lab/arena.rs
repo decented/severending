@@ -115,6 +115,10 @@ impl ArenaCase {
     fn land_slam(&mut self, _: usize) {
         unreachable!()
     }
+    // The lab measures the released rule, which waits for nobody once a wind-up has begun.
+    fn waits_for_sight(&mut self, _: usize) -> Option<f32> {
+        None
+    }
     pub fn new(n: usize, k: Key, extra: u32, reserve: Vec<Key>) -> Self {
         let (timing, shape) = match k.kind {
             Short::HandGrab => (ANKLE_GRAB, Shape::Hand),

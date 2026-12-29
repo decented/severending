@@ -19,7 +19,7 @@ use crate::wire::{
     ToHost, Token, PROTOCOL,
 };
 use crate::{Carrier, Closed, Guest, Phase, Seat, View};
-use sev_sim::tune::FAR_ENOUGH;
+use sev_sim::tune::{FAR_ENOUGH, LATE_MOST};
 use sev_sim::{Action, Event, PlayerInput, RunConfig, Scenario, Score, Stance, World};
 use sev_sim::{DT, MAX_PLAYERS};
 use std::collections::VecDeque;
@@ -1067,12 +1067,14 @@ impl Host {
             let next = run.world().tick + 1;
             for (i, (remote, input)) in self.remotes.iter_mut().zip(&mut inputs[1..]).enumerate() {
                 let theirs = remote.inputs.take();
-                let mut late = 0;
+                let (mut late, mut sight) = (0, None);
                 if !remote.away {
                     *input = theirs;
-                    late = remote.late.next(remote.inputs.seen, next);
+                    late = remote.late.all(remote.inputs.seen, next);
+                    sight = remote.eyes.next(remote.inputs.sure_seen, next);
                 }
-                run.set_late(i as u8 + 1, late);
+                run.set_late(i as u8 + 1, late.min(LATE_MOST));
+                run.set_sight(i as u8 + 1, late, sight);
             }
             #[cfg(test)]
             if let Some((seq, there)) = self.remotes.first().and_then(|r| r.inputs.used()) {

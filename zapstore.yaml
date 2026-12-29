@@ -1,0 +1,25 @@
+# Zapstore listing, read by `zsp publish`. zsp uploads the release-signed APK to the
+# Blossom server in BLOSSOM_URL (https://files.decented.org) and signs as the
+# "decented releases" identity. severending.apk is a copy of the finished build, never checked in.
+repository: https://github.com/decented/severending
+release_source: ./severending.apk
+
+name: Severending
+summary: Tiny samurai against zombies that never stop coming
+description: |
+  A co-op game for one to four players. Tiny samurai with enormous swords are
+  stuck in a lantern fair with zombies that cannot be killed. Every cut makes two
+  problems out of one: the legs still kick and the arms still swing. Last five
+  minutes together, until the temple bell. Play alone, with up to four phones on
+  the same Wi-Fi or hotspot, or with two over Bluetooth. No accounts, no internet,
+  no ads.
+
+  An early version, still being worked on. Wi-Fi play is not encrypted, so play on
+  networks you trust. On a poor connection, the phone that joined can get the
+  warning of an attack late.
+license: MIT
+website: https://github.com/decented/severending
+tags: [game, action, coop, multiplayer, bluetooth]
+
+icon: ./zapstore/icon.png
+metadata_sources: [github]

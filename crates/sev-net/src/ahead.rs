@@ -7,7 +7,7 @@
 //! something else, the picture gives way.
 
 use crate::blend::{self, turn};
-use crate::record::Attack;
+use crate::record::{Attack, Record};
 use crate::replica::{piece_at, Track};
 use glam::Vec2;
 use sev_sim::bodies::{is_here, step_back};
@@ -16,7 +16,8 @@ use sev_sim::geom::{collide_on, dir, turn_towards, yaw_of};
 use sev_sim::mind::ticks_left;
 use sev_sim::tune::{self, Timing, GRAVITY};
 use sev_sim::{
-    AttackKind, Event, Ground, Mind, Piece, PieceId, Samurai, Shape, Way, World, ZombieKind, DT,
+    air_ticks, arc, AttackKind, Event, Ground, Mind, Piece, PieceId, Samurai, Shape, Way, World,
+    ZombieKind, DT,
 };
 use std::collections::{BTreeMap, VecDeque};
 
@@ -28,7 +29,10 @@ const MOST_A_PICTURE: f32 = 0.22;
 pub(crate) const MAKES_UP: f64 = 2.0;
 /// Ticks in which whoever was still walking comes to where it winds up.
 const SET_OUT: f64 = 12.0;
-/// Ticks in which it falls back to the others once its blow is over. Nobody gets over one sooner than in thirty.
+/// What was thrown and then was not goes back by no more than this in a picture, over the ground and in height, however far it was drawn to fly.
+const BACK_A_PICTURE: f32 = 0.4;
+/// Ticks in which it falls back to the others once its blow is over, or longer if they are further behind than that. Nobody gets over one sooner than
+/// in thirty.
 const SETTLE: f64 = 24.0;
 /// Ticks for which a blow that was missed is drawn.
 const REPLAY: f64 = 12.0;
@@ -46,6 +50,10 @@ const TURNING: f32 = 10.0;
 const MOST_GIVEN: usize = 64;
 /// Attacks shown ahead at once, as many as there are zombies in the rules. Each is worked out twice a frame. Any more are shown like the others.
 const MOST_AHEAD: usize = 32;
+/// And parts that are thrown or about to be, more than there are circles in the rules.
+const MOST_THROWN: usize = 8;
+/// No place further off than this can be told, in metres, and nothing thrown is shown there either.
+const FURTHEST: f32 = 64.0;
 
 /// Ticks for which whoever walks is taken to go on as they did when there was last word of them. Then they stand.
 const WALKS_ON: f64 = 20.0;
@@ -120,6 +128,7 @@ fn timing_of(attack: AttackKind, p: &Piece) -> Timing {
         AttackKind::Hug => tune::HUG,
         AttackKind::Hop => tune::HOP,
         AttackKind::Slam => tune::SLAM,
+        AttackKind::Throw => tune::THROW,
         // Neither goes anywhere that is not announced.
         AttackKind::Thump | AttackKind::Ram => tune::SWAT,
     }
@@ -295,7 +304,8 @@ impl Lead {
     fn is_done(&self, own: f64, at: f64) -> bool {
         let level = match self.broken {
             Some(n) => at >= n,
-            None => own >= self.over + SETTLE,
+            // Not before the others are there: it would do the end of it again.
+            None => own >= self.over + SETTLE && self.last.is_none_or(|l| at >= l.0),
         };
         level && self.fades.0 <= 0.0
     }
@@ -481,6 +491,120 @@ impl Lead {
     }
 }
 
+/// An arm or a hand with a circle: somebody is about to throw it, or has. It is let go of, flies and comes down by the own clock, as the circle fills by
+/// that. Until then it is in the hand that is shown, not in the one of a moment ago.
+struct Toss {
+    spot: Vec2,
+    lands: f64,
+    by: PieceId,
+    /// Where it was as it was let go of.
+    from: Vec2,
+    /// The host's word that nothing comes of it is of this tick.
+    broken: Option<f64>,
+    /// The moment it was last shown at, and where it was then.
+    last: Option<(f64, Vec2, f32)>,
+    /// What is still to be hidden of what turned out different, over the ground and in height, and for how many ticks out of how many.
+    off: (Vec2, f32),
+    fades: (f64, f64),
+    let_go: bool,
+    down: bool,
+}
+
+/// The circle under what is thrown or about to be, by the newest word of it, and that word's tick.
+fn thrown_ring(track: &Track) -> Option<(u32, &Record, sev_sim::Circle)> {
+    let (n, record) = track.last.as_ref()?;
+    let ring = record.circle().filter(|_| record.attack().is_none())?;
+    Some((*n, record, ring))
+}
+
+/// Whoever was to throw it does not, by newer word than there is of it itself: the two may come in different packets.
+fn is_called_off(tracks: &BTreeMap<PieceId, Track>, (n, lands): (u32, u32), by: PieceId) -> bool {
+    let holder = tracks.get(&by).and_then(|t| t.last.as_ref());
+    holder.is_some_and(|(told, record)| {
+        let throws = record.attack().is_some_and(|a| a.kind == AttackKind::Throw);
+        *told > n && told + air_ticks() < lands && !throws
+    })
+}
+
+fn holder(p: &Piece) -> Option<PieceId> {
+    match p.mind {
+        Mind::Held { by } => Some(by),
+        _ => None,
+    }
+}
+
+impl Toss {
+    fn release(&self) -> f64 {
+        self.lands - air_ticks() as f64
+    }
+
+    /// How it is at a moment from which it has been let go of, by all that is known now.
+    fn piece(&self, track: &Track, moment: f64) -> Option<Piece> {
+        let (n, last) = track.samples.back()?;
+        if self.broken.is_some() || *n as f64 >= self.lands && moment >= self.lands {
+            return if moment <= *n as f64 {
+                piece_at(&track.samples, moment)
+            } else {
+                Some(blend::piece_onward(last, secs(moment - *n as f64)))
+            };
+        }
+        let mut p = last.clone();
+        p.homeward = false;
+        if moment >= self.lands {
+            let t = secs(moment - self.lands);
+            let up = tune::STALL_POP * t - GRAVITY * t * t / 2.0;
+            (p.pos, p.y) = (self.spot, up.max(0.0));
+            (p.vel, p.vy) = (Vec2::ZERO, 0.0);
+            let total = tune::THROW_LIES;
+            p.mind = Mind::Tumble {
+                t: t.min(total),
+                total,
+            };
+            return Some(p);
+        }
+        // It flies evenly: wherever it has been seen in the air says where it came from.
+        let seen = track
+            .samples
+            .iter()
+            .find(|s| matches!(s.1.mind, Mind::Thrown { .. }) && (s.0 as f64) < self.lands - 1.0);
+        let all = air_ticks() as f64;
+        let share = |at: f64| ((at - self.release()) / all) as f32;
+        let from = seen.map_or(self.from, |(n, p)| {
+            self.spot + (p.pos - self.spot) / (1.0 - share(*n as f64))
+        });
+        (p.pos, p.y) = arc(from, self.spot, share(moment));
+        p.vel = ((self.spot - from) / tune::THROW_AIR).clamp_length_max(2.0 * FASTEST);
+        p.vy = 0.0;
+        p.mind = Mind::Thrown {
+            t: secs(moment - self.release()).max(0.0),
+            total: secs(all),
+        };
+        Some(p)
+    }
+
+    fn hidden(&self) -> (Vec2, f32) {
+        let share = (self.fades.0 / self.fades.1).max(0.0) as f32;
+        (self.off.0 * share, self.off.1 * share)
+    }
+
+    /// What was shown there and is here now goes over in so many ticks, and before it comes down.
+    fn hide(&mut self, was: (Vec2, f32), is: (Vec2, f32), own: f64, most: f64) {
+        let by = (was.0 - is.0, was.1 - is.1);
+        if by.0.length() + by.1.abs() < 2e-3 {
+            return;
+        }
+        let held = self.hidden();
+        self.off = (held.0 + by.0, held.1 + by.1);
+        let left = self.lands - own;
+        let within = if self.broken.is_none() && left > 0.0 {
+            most.min(left)
+        } else {
+            most.max(((self.off.0.length() + self.off.1.abs()) / BACK_A_PICTURE) as f64)
+        };
+        self.fades = (within, within);
+    }
+}
+
 /// A blow that has hurt this phone's own samurai and was never drawn: it is drawn as soon as there is word of it.
 struct Replay {
     piece: PieceId,
@@ -507,6 +631,7 @@ fn note(given: &mut Given, blow: (PieceId, AttackKind, f64)) {
 #[derive(Default)]
 pub struct Ahead {
     leads: BTreeMap<PieceId, Lead>,
+    tosses: BTreeMap<PieceId, Toss>,
     /// The last blows the host has told of, and the last that were drawn, each with its tick.
     told: VecDeque<(PieceId, AttackKind, u32)>,
     drawn: BTreeMap<PieceId, f64>,
@@ -589,6 +714,9 @@ impl Ahead {
             Event::Slammed { piece, .. } => {
                 is_among(&self.given, piece, AttackKind::Slam, tick as f64)
             }
+            Event::Thrown { piece, .. } | Event::CameDown { piece, .. } => {
+                is_among(&self.given, piece, AttackKind::Throw, tick as f64)
+            }
             _ => false,
         }
     }
@@ -597,6 +725,12 @@ impl Ahead {
     pub fn is_given(&mut self, tick: u32, event: &Event) {
         if let Event::Strike { piece, attack } = *event {
             note(&mut self.given_late, (piece, attack, tick as f64));
+        }
+        if let Event::Thrown { piece, .. } | Event::CameDown { piece, .. } = *event {
+            note(
+                &mut self.given_late,
+                (piece, AttackKind::Throw, tick as f64),
+            );
         }
     }
 
@@ -726,6 +860,7 @@ impl Ahead {
                 self.leads.remove(&p.id);
             }
         }
+        self.show_thrown(tracks, (at, own), ticks, world, out);
         for r in &mut self.replays {
             if let Ok(i) = world.pieces.binary_search_by_key(&r.piece, |p| p.id) {
                 world.pieces[i].mind = Mind::Strike {
@@ -754,6 +889,154 @@ impl Ahead {
         self.leads.retain(|id, _| here(id));
     }
 
+    /// What is about to be thrown, what flies and what has just come down. Whoever throws it is shown already.
+    fn show_thrown(
+        &mut self,
+        tracks: &BTreeMap<PieceId, Track>,
+        (at, own): (f64, Option<f64>),
+        ticks: f64,
+        world: &mut World,
+        out: &mut Vec<Event>,
+    ) {
+        for i in 0..world.pieces.len() {
+            let id = world.pieces[i].id;
+            let Some(track) = tracks.get(&id) else {
+                continue;
+            };
+            let ring = thrown_ring(track);
+            let (shown, y) = (world.pieces[i].pos, world.pieces[i].y);
+            let mut fresh = false;
+            if let (Some((_, _, c)), Some(own)) = (&ring, own) {
+                let lands = c.lands as f64;
+                let is_new = !self.tosses.contains_key(&id) && self.tosses.len() < MOST_THROWN;
+                if is_new && at < lands && own < lands + SETTLE {
+                    fresh = true;
+                    self.tosses.insert(
+                        id,
+                        Toss {
+                            spot: c.at,
+                            lands,
+                            by: 0,
+                            from: shown,
+                            broken: None,
+                            last: None,
+                            off: (Vec2::ZERO, 0.0),
+                            fades: (0.0, GIVE_WAY),
+                            let_go: false,
+                            down: false,
+                        },
+                    );
+                }
+            }
+            let Some(toss) = self.tosses.get_mut(&id) else {
+                continue;
+            };
+            let clock = own.unwrap_or(at);
+            toss.fades.0 = (toss.fades.0 - ticks).max(0.0);
+            let was = toss.last.map(|l| (l.1, l.2));
+            let newest = track.last.as_ref().map_or(at, |l| l.0 as f64);
+            let mut breaks = false;
+            if toss.broken.is_none() {
+                let same = |c: &sev_sim::Circle| c.lands as f64 == toss.lands;
+                match ring.filter(|r| same(&r.2)) {
+                    Some((n, record, c)) => {
+                        toss.spot = c.at;
+                        toss.by = holder(&record.piece(n)).unwrap_or(toss.by);
+                        breaks = is_called_off(tracks, (n, c.lands), toss.by);
+                    }
+                    None => breaks = newest < toss.lands - 0.5,
+                }
+                breaks |= own.is_none();
+                if breaks {
+                    toss.broken = Some(if own.is_none() { at } else { newest });
+                }
+            }
+            let mut now = world.pieces[i].clone();
+            let moment = match toss.broken {
+                Some(n) => at.max(n),
+                None if clock < toss.lands => clock.max(at),
+                None => {
+                    let level = ((clock - toss.lands) / SETTLE).min(1.0);
+                    let moment = clock - (clock - at) * level;
+                    moment.max(at).max(toss.last.map_or(at, |l| l.0))
+                }
+            };
+            if toss.broken.is_none() && clock < toss.release() {
+                // In the hand of whoever is about to throw it, as that is shown.
+                let there = holder(&now).filter(|by| self.leads.contains_key(by));
+                let there = there.and_then(|by| {
+                    let k = world.pieces.binary_search_by_key(&by, |p| p.id).ok()?;
+                    let then = piece_at(&tracks.get(&by)?.samples, at)?;
+                    let turned = Vec2::from_angle(-turn(then.yaw, world.pieces[k].yaw));
+                    Some(world.pieces[k].pos + turned.rotate(now.pos - then.pos))
+                });
+                now.pos = there.unwrap_or(now.pos);
+                toss.from = now.pos;
+            } else if moment > at {
+                now = toss.piece(track, moment).unwrap_or(now);
+                if fresh {
+                    toss.hide((shown, y), (now.pos, now.y), clock, SET_OUT);
+                }
+            }
+            if let (true, Some(was)) = (breaks, was) {
+                toss.hide(was, (now.pos, now.y), clock, GIVE_WAY);
+            } else if let Some((before, pos, y)) =
+                toss.last.filter(|l| l.0 >= toss.release() && l.0 > at)
+            {
+                // The same moment as before looks different by what is known now.
+                if let Some(then) = toss.piece(track, before) {
+                    toss.hide((pos, y), (then.pos, then.y), clock, GIVE_WAY);
+                }
+            }
+            toss.last = Some((moment, now.pos, now.y));
+            let off = toss.hidden();
+            now.pos += off.0;
+            now.y = Some(now.y + off.1)
+                .filter(|y| y.is_finite())
+                .map_or(0.0, |y| y.clamp(0.0, FURTHEST));
+            // Where it came from is worked out from where it was seen, and what turned out different is hidden bit by bit. For a real throw that is a
+            // hand's breadth, for words that contradict each other it could be hundreds of metres.
+            now.pos = if now.pos.is_finite() {
+                now.pos.clamp(Vec2::splat(-FURTHEST), Vec2::splat(FURTHEST))
+            } else {
+                toss.spot
+            };
+            world.pieces[i] = now;
+            if toss.broken.is_none() {
+                let (by, piece, pos) = (toss.by, id, toss.spot);
+                let moments = [
+                    (
+                        toss.release(),
+                        &mut toss.let_go,
+                        Event::Thrown { by, piece },
+                    ),
+                    (toss.lands, &mut toss.down, Event::CameDown { piece, pos }),
+                ];
+                for (when, told, event) in moments {
+                    if *told || clock < when {
+                        continue;
+                    }
+                    *told = true;
+                    let is_in = |given: &Given| is_among(given, id, AttackKind::Throw, when);
+                    if !is_in(&self.given) && !is_in(&self.given_late) {
+                        out.push(event);
+                        note(&mut self.given, (id, AttackKind::Throw, when));
+                    }
+                }
+            }
+            let level = match toss.broken {
+                Some(n) => at >= n,
+                // Not before the others are there: it would be in the air again.
+                None => clock >= toss.lands + SETTLE && at >= moment,
+            };
+            if level && toss.fades.0 <= 0.0 {
+                self.tosses.remove(&id);
+            }
+        }
+        let here = |id: &PieceId| world.pieces.binary_search_by_key(id, |p| p.id).is_ok();
+        self.tosses.retain(|id, _| here(id));
+    }
+
     /// The lines and circles on the floor, as soon as there is word of them and until the blow is over. Their ticks are told so that what is left
     /// until then is right by the clock of the world they are put in.
     fn show_marks(&self, tracks: &BTreeMap<PieceId, Track>, own: f64, world: &mut World) {
@@ -778,8 +1061,15 @@ impl Ahead {
                     });
                 }
             }
-            if let Some(circle) = record.circle() {
-                if own < circle.lands as f64 + 1.0 {
+            let track = tracks.get(&p.id);
+            let thrown = track.and_then(thrown_ring);
+            let off = thrown.as_ref().is_some_and(|(n, r, c)| {
+                holder(&r.piece(*n)).is_some_and(|by| is_called_off(tracks, (*n, c.lands), by))
+            });
+            // Fists are down in the tick after the last of theirs, what is thrown is so in its own.
+            let over = if thrown.is_some() { 0.0 } else { 1.0 };
+            if let Some(circle) = record.circle().filter(|_| !off) {
+                if own < circle.lands as f64 + over {
                     world.circles.push(sev_sim::Circle {
                         lands: told(circle.lands),
                         ..circle
@@ -828,7 +1118,7 @@ mod tests {
     }
 
     /// Everybody who attacks, whole and in parts, and from how far.
-    fn attackers() -> [(ZombieKind, Parts, f32); 21] {
+    fn attackers() -> [(ZombieKind, Parts, f32); 22] {
         use ZombieKind::*;
         let (all, torso, bare) = (
             Parts::ALL,
@@ -859,6 +1149,7 @@ mod tests {
             (Rammer, all, 6.0),
             (Rammer, Parts::LEGS, 5.0),
             (Rammer, torso, 1.6),
+            (Lobber, all, 6.0),
         ]
     }
 
@@ -876,6 +1167,13 @@ mod tests {
                 });
                 sim.set_late(0, late);
                 let me = vec2(0.0, 6.0);
+                if kind == ZombieKind::Lobber {
+                    // It needs something to throw.
+                    sim.spawn_zombie(ZombieKind::Shuffler, me - vec2(1.0, dist), 0.0);
+                    let p = sim.world_mut().pieces.last_mut().unwrap();
+                    let arm = Parts::ARM_L.with(Parts::PALM_L).with(Parts::FINGERS_L);
+                    (p.parts, p.shape, p.mind) = (arm, shape_of(arm), Mind::Roam);
+                }
                 let id = sim.spawn_zombie(kind, me - vec2(0.0, dist), 0.0);
                 let p = sim.world_mut().pieces.last_mut().unwrap();
                 (p.parts, p.shape) = (parts, shape_of(parts));

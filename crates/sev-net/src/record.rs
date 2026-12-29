@@ -175,7 +175,8 @@ impl Doing {
             | Mind::WindUp { t, total, .. }
             | Mind::Strike { t, total, .. }
             | Mind::Recover { t, total }
-            | Mind::Away { t, total } => (Some(t), total),
+            | Mind::Away { t, total }
+            | Mind::Thrown { t, total } => (Some(t), total),
         };
         let (since, total) = (
             t.map_or(0, |t| tick.wrapping_sub(ticks(t))),
@@ -223,6 +224,7 @@ impl Doing {
             State::Held => Mind::Held { by: self.by },
             State::Drum => Mind::Drum { t },
             State::Away => Mind::Away { t, total },
+            State::Thrown => Mind::Thrown { t, total },
         }
     }
 
@@ -293,7 +295,9 @@ fn asks(state: State) -> Asks {
         State::Roam | State::Homeward => (false, false, false, false),
         State::Held => (false, false, false, true),
         State::Arrive | State::Drum => (false, true, false, false),
-        State::Tumble | State::Tripped | State::Recover | State::Away => (false, true, true, false),
+        State::Tumble | State::Tripped | State::Recover | State::Away | State::Thrown => {
+            (false, true, true, false)
+        }
         State::WindUp | State::Strike => (true, true, true, false),
     };
     Asks {

@@ -121,7 +121,11 @@ fn what_is_announced_is_what_comes() {
             };
             let of = |f: fn(AttackKind) -> bool| w.pieces.iter().filter(|p| attack_of(p).is_some_and(f)).map(|p| p.id).collect::<Vec<_>>();
             assert_eq!(w.ways.iter().map(|w| w.piece).collect::<Vec<_>>(), of(runs), "{who}");
-            assert_eq!(w.circles.iter().map(|c| c.piece).collect::<Vec<_>>(), of(|a| a == AttackKind::Slam), "{who}");
+            // Those of what a Lobber throws belong to the arm: see `lobber.rs`.
+            let thrown =
+                |c: &&Circle| w.pieces.iter().any(|p| p.id == c.piece && matches!(p.mind, Mind::Held { .. } | Mind::Thrown { .. }));
+            let slammed = w.circles.iter().filter(|c| !thrown(c)).map(|c| c.piece);
+            assert_eq!(slammed.collect::<Vec<_>>(), of(|a| a == AttackKind::Slam), "{who}");
             let (mut now_on, mut now_stood) = (BTreeMap::new(), BTreeMap::new());
             for way in &w.ways {
                 let p = w.pieces.iter().find(|p| p.id == way.piece).unwrap();

@@ -10,6 +10,7 @@ mod ahead;
 mod among;
 mod blend;
 mod channel;
+mod eyes;
 mod guest;
 mod host;
 mod inputs;
@@ -24,6 +25,7 @@ mod round;
 mod rules;
 mod session;
 mod snapshot;
+mod steady;
 #[cfg(test)]
 mod tests;
 mod wire;

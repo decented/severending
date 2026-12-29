@@ -5,7 +5,7 @@ use crate::homing::{Fit, Homing};
 use crate::leg;
 use crate::math::*;
 use crate::paint;
-use crate::pose::{arm_joints, leg_joints, Ctx, Pose, LEFT, RIGHT};
+use crate::pose::{arm_joints, leg_joints, Ctx, Load, Pose, LEFT, RIGHT};
 use crate::rig::{cap_has_rag, cap_shows, halves, parent, part_of, root_joint, ZombieRig, ABOVE, CAP_N, J, JN};
 use crate::zombie;
 use glam::{Mat4, Quat, Vec2, Vec3};
@@ -26,11 +26,61 @@ pub struct Around<'a> {
     pub climb: f32,
     /// It has somebody in its arms.
     pub carrying: bool,
+    /// A Lobber: how far it has got with picking something up, 0 to 1, and the middle of that as it is shown.
+    pub load: Option<(f32, Vec3)>,
+    /// It is in a Lobber's hand itself, or about to be.
+    pub hand: Option<Grip>,
     /// The night is over: seconds since this one gave up.
     pub rest: Option<f32>,
     /// Standing about in the steam with nobody near: it has nodded off.
     pub dozing: bool,
 }
+
+/// A Lobber's hand round something.
+#[derive(Clone, Copy, Debug)]
+pub struct Grip {
+    /// The middle of its fist, and how that is turned.
+    pub at: Vec3,
+    pub turn: Quat,
+    /// How far it has got with picking up what it holds, 0 to 1.
+    pub up: f32,
+}
+
+/// When in the picking up a hand is at what lies there, and when that is firmly in it.
+const TAKEN: (f32, f32) = (0.38, 0.60);
+
+/// Something in a Lobber's hand: how it lay as it was taken.
+#[derive(Clone, Copy, Debug)]
+struct Grasp {
+    pos: Vec3,
+    rot: Quat,
+    /// How it was turned in the last picture.
+    was: Quat,
+}
+
+/// How fast something turns about the fist it is in at the most, in radians a second: a whole arm has weight, however quickly a wrist turns over.
+const SWIVELS: f32 = 18.0;
+
+/// Something in the air.
+#[derive(Clone, Copy, Debug)]
+struct Flight {
+    age: f32,
+    /// How far off its way it was as it left the hand, and how it was turned.
+    off: Vec3,
+    rot: Quat,
+    /// What it turns about.
+    over: Vec3,
+}
+
+/// How something is turned in a hand: across the palm like a stick, its lower end where the thumb is.
+fn in_hand() -> Quat {
+    rx(-std::f32::consts::FRAC_PI_2)
+}
+
+/// Seconds after leaving the hand that it is on the way the rules have for it.
+pub const ON_ITS_WAY: f32 = 0.1;
+/// How often it turns over in the air.
+const TURNS: f32 = 1.6;
 
 /// Something that happened to a body this frame that is worth seeing or hearing.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -51,6 +101,13 @@ pub enum Thud {
     Flop {
         at: Vec3,
         weight: f32,
+    },
+    /// Thrown: out of the hand, and down.
+    Flies {
+        at: Vec3,
+    },
+    CameDown {
+        at: Vec3,
     },
 }
 
@@ -146,6 +203,10 @@ pub struct Actor {
     fits: Vec<Fit>,
     /// What the last picture's floor has of its attack.
     pub signs: std::ops::Range<usize>,
+    grasp: Option<Grasp>,
+    flight: Option<Flight>,
+    /// Where what it picks up lay, in the world. `None` while it has nothing in its hand.
+    took: Option<Vec3>,
 }
 
 /// Somebody ran into it.
@@ -181,8 +242,10 @@ pub const JOIN_TIME: f32 = 0.48;
 
 /// The state of whoever has given up for the night.
 const RESTING: u8 = 7;
-const DOZING: u8 = 11;
-const STIRRING: u8 = 12;
+const DOZING: u8 = 12;
+const STIRRING: u8 = 13;
+/// The state of whatever a Lobber has thrown.
+const THROWN: u8 = 11;
 /// How long the start lasts that a dozing zombie wakes with.
 const STIR: f32 = 0.55;
 /// Seconds after giving up that the seat meets the floor.
@@ -203,6 +266,7 @@ fn key_of(p: &Piece) -> (u8, Option<AttackKind>, Shape) {
         Mind::Held { .. } => (8, None),
         Mind::Drum { .. } => (9, None),
         Mind::Away { .. } => (10, None),
+        Mind::Thrown { .. } => (THROWN, None),
     };
     (k, a, p.shape)
 }
@@ -212,6 +276,7 @@ fn mind_time(m: &Mind) -> f32 {
         Mind::Roam | Mind::Held { .. } => 0.0,
         Mind::Drum { t }
         | Mind::Away { t, .. }
+        | Mind::Thrown { t, .. }
         | Mind::Arrive { t }
         | Mind::Tumble { t, .. }
         | Mind::Tripped { t, .. }
@@ -308,6 +373,9 @@ impl Actor {
             home: None,
             fits: Vec::new(),
             signs: 0..0,
+            grasp: None,
+            flight: None,
+            took: None,
         }
     }
 
@@ -576,6 +644,10 @@ impl Actor {
             }
         }
 
+        // As it lay in the last picture, before anything of this one.
+        self.grasp = around.hand.map(|_| self.grasp.unwrap_or(Grasp { pos: self.pos, rot: self.rot, was: self.rot }));
+        self.took = around.load.map(|l| self.took.unwrap_or(l.1));
+
         // How it has moved.
         let step = p.pos - self.last;
         self.last = p.pos;
@@ -675,6 +747,7 @@ impl Actor {
             awake: self.awake,
             climb: around.climb,
             carrying: around.carrying,
+            load: around.load.zip(self.took).map(|((up, _), at)| Load { up, lay: frame.conjugate() * (at - flat(p.pos)) }),
             dozing: self.dozing,
             stir: if self.stir > 0.0 { 1.0 - self.stir / STIR } else { 0.0 },
         };
@@ -692,6 +765,9 @@ impl Actor {
 
         // Halves that are still coming together do not go head over heels as well.
         let tumbling = matches!(p.mind, Mind::Tumble { .. }) && !self.upright(p) && self.join.is_none();
+        if !matches!(p.mind, Mind::Thrown { .. }) && self.flight.take().is_some() {
+            thuds.push(Thud::CameDown { at: flat(p.pos) });
+        }
         if self.fresh {
             self.fresh = false;
             (self.pos, self.rot, self.q, self.scale) = (goal_pos, goal_rot, pose.q, pose.scale);
@@ -752,12 +828,31 @@ impl Actor {
         }
         self.pos = goal_pos + self.off_pos * k;
         self.rot = (exp(self.off_rot * k) * goal_rot).normalize();
+        let held_by = self.held_by(rig);
+        if let (Some(hand), Some(lay)) = (&around.hand, &mut self.grasp) {
+            let k = ramp(TAKEN.0, TAKEN.1, hand.up);
+            let turn = lay.was.rotate_towards(lay.rot.slerp(hand.turn * in_hand(), k), SWIVELS * dt).normalize();
+            lay.was = turn;
+            let to = hand.at - turn * held_by;
+            (self.pos, self.rot) = (lay.pos.lerp(to, k), turn);
+        }
+        let on_its_way = match p.mind {
+            Mind::Thrown { t, total } => Some(self.fly(p, t, total, dt, thuds)),
+            _ => None,
+        };
+        // Whoever has it in the hand or has thrown it says how it is turned, down to the topmost bone.
+        let stiff = (around.hand.is_some() || on_its_way.is_some()).then(|| root_joint(self.parts));
         let drift = if dt > 0.0 && !jumped { ((self.pos - old) / dt).clamp_length_max(20.0) } else { self.drift };
         let push = if dt > 0.0 { ((drift - self.drift) / dt).clamp_length_max(90.0) } else { Vec3::ZERO };
         self.drift = drift;
         for j in self.joints() {
             let goal = (exp(self.off_q[j] * k) * pose.q[j]).normalize();
             self.asked[j] = goal;
+            if stiff == Some(j) {
+                (self.q[j], self.spin[j]) = (Quat::IDENTITY, Vec3::ZERO);
+                self.place(rig, j);
+                continue;
+            }
             match looseness(j) {
                 Some((omega, zeta, limit)) => {
                     let above = self.above(j);
@@ -773,6 +868,15 @@ impl Actor {
         }
         if matches!(p.kind, ZombieKind::Rammer | ZombieKind::Lobber | ZombieKind::Stitcher) {
             self.lift_arms(rig);
+        }
+        if let Some(hand) = &around.hand {
+            // It does not turn through the floor on the way into the hand.
+            let low = self.low_point(rig, &self.at, &self.turn);
+            let by = (0.05 - low).max(0.0) * ramp(0.0, 0.3, hand.up) * (1.0 - ramp(0.58, 0.75, hand.up));
+            self.shift(Vec3::Y * by);
+        }
+        if let Some(middle) = on_its_way {
+            self.put_middle(rig, middle);
         }
         self.sink = Vec3::ZERO;
         match around.rest {
@@ -917,6 +1021,63 @@ impl Actor {
         }
     }
 
+    /// The hand it carries with, for whoever is drawn in it.
+    pub fn grip(&self, rig: &ZombieRig, up: f32) -> Grip {
+        let side = if self.parts.has(Parts::ARM_R) { RIGHT } else { LEFT };
+        let [_, fore, palm, _] = arm_joints(side).map(|j| j as usize);
+        if !self.parts.any(part_of(palm)) {
+            // Stuck on the end of its sleeve.
+            let turn = self.turn[fore];
+            return Grip { at: self.at[fore] + turn * rig.offset_of(palm, 0), turn, up };
+        }
+        let fist = if side == RIGHT { v3(0.0, -0.15, 0.06) } else { v3(0.0, -0.09, 0.02) };
+        Grip { at: self.at[palm] + self.turn[palm] * fist, turn: self.turn[palm], up }
+    }
+
+    /// Where a hand takes hold of it, from its topmost joint: an arm by the elbow, a hand by its cut end.
+    fn held_by(&self, rig: &ZombieRig) -> Vec3 {
+        match root_joint(self.parts) {
+            j if j == J::UpperL as usize => rig.at(J::ForeL),
+            j if j == J::UpperR as usize => rig.at(J::ForeR),
+            _ => v3(0.0, 0.02, 0.0),
+        }
+    }
+
+    /// Out of the hand from where that is, and in a moment on the way through the air that the rules have for it, head over heels. Where its middle is
+    /// to be in this picture.
+    fn fly(&mut self, p: &Piece, t: f32, total: f32, dt: f32, thuds: &mut Vec<Thud>) -> Vec3 {
+        let here = flat(p.pos) + Vec3::Y * p.y;
+        if self.flight.is_none() {
+            // The joints are still those of the last picture. How far it has climbed since then is told by the arc: a guest has no word of that speed.
+            let high = |t: f32| sev_sim::arc(Vec2::ZERO, Vec2::ZERO, (t / total.max(0.1)).clamp(0.0, 1.0)).1;
+            let since = dt.min(t);
+            let before = here - flat(p.vel) * since - Vec3::Y * (high(t) - high(t - since));
+            let over = Vec3::Y.cross(flat(p.vel)).try_normalize().unwrap_or(Vec3::X);
+            self.flight = Some(Flight { age: 0.0, off: self.centre() - before, rot: self.turn[root_joint(self.parts)], over });
+            thuds.push(Thud::Flies { at: here });
+        }
+        let Some(f) = &mut self.flight else { return here };
+        f.age += dt;
+        self.rot = (exp(f.over * (TURNS * std::f32::consts::TAU * t / total.max(0.1))) * f.rot).normalize();
+        here + f.off * (1.0 - span(0.0, ON_ITS_WAY, f.age))
+    }
+
+    /// Moves the whole of it so that its middle is there, or as low as the floor lets it be.
+    fn put_middle(&mut self, rig: &ZombieRig, to: Vec3) {
+        let by = to - self.centre();
+        let low = self.low_point(rig, &self.at, &self.turn) + by.y;
+        // Its sleeve is a little wider than its bones.
+        let by = by + Vec3::Y * (0.05 - low).max(0.0);
+        self.shift(by);
+    }
+
+    fn shift(&mut self, by: Vec3) {
+        self.pos += by;
+        for j in self.joints() {
+            self.at[j] += by;
+        }
+    }
+
     /// Lowest point of a pose above the floor.
     fn lowest(&self, rig: &ZombieRig, pos: Vec3, rot: Quat, q: &[Quat; JN]) -> f32 {
         let mut at = [Vec3::ZERO; JN];
@@ -946,7 +1107,8 @@ impl Actor {
         }
     }
 
-    fn launch(&mut self, p: &Piece) {
+    /// The middle of all its bones.
+    pub fn centre(&self) -> Vec3 {
         let mut sum = Vec3::ZERO;
         let mut n = 0.0;
         for j in self.joints() {
@@ -956,7 +1118,15 @@ impl Actor {
             sum += self.at[j] + self.turn[j] * bone(j) * 0.12;
             n += 1.0;
         }
-        let centre = if n > 0.0 { sum / n } else { self.pos };
+        if n > 0.0 {
+            sum / n
+        } else {
+            self.pos
+        }
+    }
+
+    fn launch(&mut self, p: &Piece) {
+        let centre = self.centre();
         let dir = flat(p.vel).try_normalize().unwrap_or(heading(p.yaw));
         let over = Vec3::Y.cross(dir);
         let r = p.phase * 2.0 - 1.0;

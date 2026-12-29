@@ -40,6 +40,8 @@ pub fn attack_shape(attack: AttackKind, kind: ZombieKind) -> (Band, Footprint) {
         // At its longest and widest: where it really goes, and a pair of legs', says `ram_of`.
         A::Ram => (All, lane((RAM.travel, RAM_GIRTH + SAMURAI_RADIUS))),
         A::Slam => (Low, Footprint::Circle { radius: SLAM_RADIUS }),
+        // It comes from above. Round where it comes down, not round whoever throws.
+        A::Throw => (All, Footprint::Circle { radius: THROW_RADIUS }),
     }
 }
 
@@ -165,9 +167,9 @@ pub(crate) fn walk_speed(shape: Shape, kind: ZombieKind) -> f32 {
     }
 }
 
-/// Carried or in the water: nothing touches it.
+/// Carried, in the air or in the water: nothing touches it.
 pub(crate) fn out_of_it(p: &Piece) -> bool {
-    matches!(p.mind, Mind::Held { .. } | Mind::Away { .. })
+    matches!(p.mind, Mind::Held { .. } | Mind::Away { .. } | Mind::Thrown { .. })
 }
 
 /// Speed now, with hops, bursts and pauses. `clock` is seconds plus the piece's own phase.
@@ -206,7 +208,7 @@ fn pick_attack(p: &Piece, dist: f32) -> Option<(AttackKind, Timing)> {
     let (boxer, bare) = (p.kind == ZombieKind::Boxer, !p.parts.any(Parts::ARM_L.with(Parts::ARM_R)));
     let (attack, timing) = match p.shape {
         // Without arms it has only its head to hit with.
-        Shape::Whole if p.kind == ZombieKind::Shuffler && bare => (A::Headbutt, HEADBUTT),
+        Shape::Whole if matches!(p.kind, ZombieKind::Shuffler | ZombieKind::Lobber) && bare => (A::Headbutt, HEADBUTT),
         Shape::Whole => match p.kind {
             ZombieKind::Shuffler | ZombieKind::Drummer | ZombieKind::Rammer | ZombieKind::Stitcher | ZombieKind::Lobber => (A::Swat, SWAT),
             ZombieKind::Hugger => (A::Hug, HUG),
@@ -231,7 +233,7 @@ fn pick_attack(p: &Piece, dist: f32) -> Option<(AttackKind, Timing)> {
 
 impl Sim {
     /// Nearest standing player, with hysteresis. `None` when nobody can be chased.
-    fn choose_target(&self, i: usize) -> Option<usize> {
+    pub(crate) fn choose_target(&self, i: usize) -> Option<usize> {
         let p = &self.world.pieces[i];
         let standing = |s: &Samurai| s.connected && !matches!(s.stance, Stance::Down { .. });
         let mut best: Option<(usize, f32)> = None;
@@ -271,7 +273,9 @@ impl Sim {
         let max_tokens = (TOKENS_BASE + self.world.score.seconds() / TOKEN_PERIOD).min(most);
         let mut tokens = [0u32; MAX_PLAYERS];
         for p in &self.world.pieces {
-            if matches!(p.mind, Mind::WindUp { .. } | Mind::Strike { .. }) {
+            // What is thrown keeps the place of whoever threw it until it is down.
+            let let_go = matches!(p.mind, Mind::Strike { attack: AttackKind::Throw, .. });
+            if matches!(p.mind, Mind::WindUp { .. } | Mind::Strike { .. } | Mind::Thrown { .. }) && !let_go {
                 tokens[(p.target as usize).min(MAX_PLAYERS - 1)] += 1;
             }
         }
@@ -281,7 +285,8 @@ impl Sim {
         for (k, s) in self.world.players.iter().enumerate() {
             let whole = || self.world.pieces.iter().filter(|p| p.shape == Shape::Whole && p.target as usize == k);
             let at_it = whole().any(|p| matches!(p.mind, Mind::WindUp { .. } | Mind::Strike { .. }));
-            let waits = whole().any(|p| p.mind == Mind::Roam && s.pos.distance(p.pos) < TURN_KEPT);
+            // Whoever fetches or holds something to throw does not wait for one.
+            let waits = whole().any(|p| p.mind == Mind::Roam && s.pos.distance(p.pos) < TURN_KEPT && self.lobs.of(p.id).is_none());
             self.turn_kept[k] = !at_it && waits;
         }
         for i in 0..self.world.pieces.len() {
@@ -383,8 +388,9 @@ impl Sim {
             Mind::WindUp { attack, t, total } => {
                 let t = t + DT;
                 if attack == AttackKind::Ram {
-                    self.point_ram(i, t);
+                    self.point_ram(i, t, tokens, max_tokens);
                 }
+                let total = self.waits_for_sight(i).unwrap_or(total);
                 let target = self.world.pieces[i].target as usize;
                 // Never carry on at a fallen player while someone is standing.
                 let off = self.world.players.get(target).is_none_or(|s| !s.connected || matches!(s.stance, Stance::Down { .. }));
@@ -414,6 +420,9 @@ impl Sim {
                     self.events.push(Event::Strike { piece: p.id, attack });
                     if attack == AttackKind::Slam {
                         self.land_slam(i);
+                    }
+                    if attack == AttackKind::Throw {
+                        self.let_fly(i);
                     }
                 } else {
                     p.mind = Mind::WindUp { attack, t, total };
@@ -457,6 +466,7 @@ impl Sim {
                 self.world.pieces[i].vel = Vec2::ZERO;
                 return;
             }
+            Mind::Thrown { .. } => return self.fly(i),
             Mind::Drum { t } => {
                 let p = &mut self.world.pieces[i];
                 p.vel = Vec2::ZERO;
@@ -574,9 +584,23 @@ impl Sim {
         }
     }
 
+    /// Whether there is a place for one more of this shape among those who are at the samurai `k`.
+    pub(crate) fn has_turn(&self, shape: Shape, k: usize, tokens: &[u32; MAX_PLAYERS], max_tokens: u32) -> bool {
+        // With three or four there is a most for all of them together.
+        let mob = |kept: u32| self.world.players.len() < 3 || tokens.iter().sum::<u32>() + kept < MOB_ATTACKERS;
+        let loose = shape != Shape::Whole;
+        // Loose parts leave a turn to whoever is whole and close by: else those would stand behind a heap for good. So do they among those at them all.
+        let kept = (loose && self.turn_kept[k]) as u32;
+        let all_kept = if loose { self.turn_kept.iter().filter(|k| **k).count() as u32 } else { 0 };
+        tokens[k] + kept < max_tokens && mob(all_kept)
+    }
+
     fn roam(&mut self, i: usize, tokens: &mut [u32; MAX_PLAYERS], max_tokens: u32) {
         if let Some(n) = self.homes.of(self.world.pieces[i].id) {
             return self.run_home(i, n);
+        }
+        if let Some(n) = self.lobs.of(self.world.pieces[i].id) {
+            return self.go_lobbing(i, n, tokens, max_tokens);
         }
         let Some(k) = self.choose_target(i) else {
             self.world.pieces[i].vel = Vec2::ZERO;
@@ -593,14 +617,8 @@ impl Sim {
         let (place, ticks, ground) = (self.config.place, self.world.score.ticks, self.ground());
         let hidden = |at: Vec2| place == Place::Bath && steam_at(ticks, at) >= STEAM_HIDES;
         let steamed = hidden(goal) || hidden(self.world.pieces[i].pos);
-        // With three or four there is a most for all of them together.
         let many = self.many();
-        let mob = |kept: u32| self.world.players.len() < 3 || tokens.iter().sum::<u32>() + kept < MOB_ATTACKERS;
-        let loose = self.world.pieces[i].shape != Shape::Whole;
-        // Loose parts leave a turn to whoever is whole and close by: else those would stand behind a heap for good. So do they among those at them all.
-        let kept = (loose && self.turn_kept[k]) as u32;
-        let all_kept = if loose { self.turn_kept.iter().filter(|k| **k).count() as u32 } else { 0 };
-        let has_token = tokens[k] + kept < max_tokens && mob(all_kept);
+        let has_token = self.has_turn(self.world.pieces[i].shape, k, tokens, max_tokens);
         let p = &mut self.world.pieces[i];
         p.target = k as u8;
         let to = goal - p.pos;
@@ -721,8 +739,8 @@ impl Sim {
                 self.extra[i].recover = a.recover;
                 self.extra[i].travel = a.travel;
                 self.events.push(Event::WindUp { piece: p.id, attack: kind });
-                let late = self.lateness(i) as f32 * DT;
-                self.world.pieces[i].mind = Mind::WindUp { attack: kind, t: 0.0, total: a.wind + late };
+                let more = self.winds_up_longer(i, a.wind);
+                self.world.pieces[i].mind = Mind::WindUp { attack: kind, t: 0.0, total: a.wind + more as f32 * DT };
                 return;
             }
         }
@@ -834,6 +852,10 @@ impl Sim {
                 self.extra[i].struck = 0;
                 continue;
             };
+            // The arm that follows through hurts nobody: what it has thrown does, see `come_down`.
+            if attack == AttackKind::Throw {
+                continue;
+            }
             let (band, shape) = attack_shape(attack, p.kind);
             let origin = struck_from(p, Vec2::new(p.timer, p.timer2));
             let (mut aim, pos, id, kind, pshape) = (p.aim, p.pos, p.id, p.kind, p.shape);
@@ -888,7 +910,6 @@ impl Sim {
                     self.events.push(Event::Dodge { player: k as u8, piece: id });
                     continue;
                 }
-                let trip = attack == AttackKind::Trip;
                 let away = (s.pos - pos).try_normalize().unwrap_or(dir(aim));
                 let knock = if attack == AttackKind::Ram {
                     let mut others = [Vec2::splat(1e3); MAX_PLAYERS];
@@ -899,32 +920,38 @@ impl Sim {
                 } else {
                     away * KNOCKBACK
                 };
-                let stress = self.config.scenario == Scenario::Stress;
-                let s = &mut self.world.players[k];
-                if !trip && !(stress && s.balance <= 1) {
-                    s.balance = s.balance.saturating_sub(1);
-                }
-                s.shield = HIT_SHIELD;
-                s.stance = Stance::Stumble { t: 0.0 };
-                s.buffered = None;
-                s.vel = knock;
+                self.strike_samurai(k, id, (kind, pshape, attack), knock);
                 hurt[k] = true;
-                if trip {
-                    self.events.push(Event::Tripped { player: k as u8, piece: id });
-                } else {
-                    let balance = s.balance;
-                    self.events.push(Event::Hurt { player: k as u8, piece: id, balance });
-                }
-                if self.world.players[k].balance == 0 {
-                    let s = &mut self.world.players[k];
-                    s.stance = Stance::Down { t: 0.0 };
-                    s.rescue = 0.0;
-                    s.shield = 0.0;
-                    self.events.push(Event::Down { player: k as u8 });
-                    self.knockdown_tick = Some(self.world.tick);
-                    self.last_blow = Some(FinalBlow { player: k as u8, kind, shape: pshape, attack });
-                }
             }
+        }
+    }
+
+    /// A blow of the piece `id` lands on the samurai `k` and throws them `knock`.
+    pub(crate) fn strike_samurai(&mut self, k: usize, id: PieceId, (kind, shape, attack): (ZombieKind, Shape, AttackKind), knock: Vec2) {
+        let trip = attack == AttackKind::Trip;
+        let stress = self.config.scenario == Scenario::Stress;
+        let s = &mut self.world.players[k];
+        if !trip && !(stress && s.balance <= 1) {
+            s.balance = s.balance.saturating_sub(1);
+        }
+        s.shield = HIT_SHIELD;
+        s.stance = Stance::Stumble { t: 0.0 };
+        s.buffered = None;
+        s.vel = knock;
+        if trip {
+            self.events.push(Event::Tripped { player: k as u8, piece: id });
+        } else {
+            let balance = s.balance;
+            self.events.push(Event::Hurt { player: k as u8, piece: id, balance });
+        }
+        if self.world.players[k].balance == 0 {
+            let s = &mut self.world.players[k];
+            s.stance = Stance::Down { t: 0.0 };
+            s.rescue = 0.0;
+            s.shield = 0.0;
+            self.events.push(Event::Down { player: k as u8 });
+            self.knockdown_tick = Some(self.world.tick);
+            self.last_blow = Some(FinalBlow { player: k as u8, kind, shape, attack });
         }
     }
 }

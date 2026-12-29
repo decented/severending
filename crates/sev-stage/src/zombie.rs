@@ -34,11 +34,16 @@ pub fn stride(shape: Shape, kind: ZombieKind, speed: f32) -> f32 {
 }
 
 pub fn pose(c: &Ctx, p: &mut Pose) {
-    if matches!(c.mind, Mind::Held { .. }) {
+    if matches!(c.mind, Mind::Held { .. } | Mind::Thrown { .. }) {
         return held(c, p);
     }
     match c.shape {
-        Shape::Whole => whole(c, p),
+        Shape::Whole => {
+            whole(c, p);
+            if let (Some(load), Mind::Roam | Mind::Recover { .. }) = (c.load, c.mind) {
+                carry(c, p, load);
+            }
+        }
         Shape::Upper => upper(c, p),
         Shape::Legs => loose_legs(c, p),
         Shape::Leg => crate::leg::pose(c, p),
@@ -74,7 +79,7 @@ fn whole(c: &Ctx, p: &mut Pose) {
         Mind::Roam if c.legs != c.kind => walk_in_halves(c, p),
         Mind::Roam => walk(c, p),
         Mind::Drum { t } => drum(c, p, t),
-        Mind::Held { .. } | Mind::Away { .. } => shuffle(c, p),
+        Mind::Held { .. } | Mind::Away { .. } | Mind::Thrown { .. } => shuffle(c, p),
         Mind::Tumble { t, total } => stagger(c, p, t / total),
         Mind::Tripped { t, total } => fall_flat(c, p, t, total),
         Mind::WindUp { attack, t, total } => match attack {
@@ -85,6 +90,7 @@ fn whole(c: &Ctx, p: &mut Pose) {
             AttackKind::Headbutt => load_butt(c, p, t / total),
             AttackKind::Ram => load_ram(c, p, t / total),
             AttackKind::Slam => load_slam(c, p, t / total),
+            AttackKind::Throw => load_throw(c, p, t / total),
             _ if c.kind == ZombieKind::Lobber => load_pitch(c, p, t / total),
             _ => load_swat(c, p, t / total),
         },
@@ -96,11 +102,13 @@ fn whole(c: &Ctx, p: &mut Pose) {
             AttackKind::Headbutt => butt(c, p, t / total),
             AttackKind::Ram => ram(c, p, t),
             AttackKind::Slam => slam(c, p, t / total),
+            AttackKind::Throw => let_go(c, p, t / total),
             _ => swat(c, p, t / total),
         },
         Mind::Recover { t, total } if c.last == Some(AttackKind::Headbutt) => butted(c, p, t, total),
         Mind::Recover { t, total } if c.last == Some(AttackKind::Ram) => winded(c, p, t, total),
         Mind::Recover { t, total } if c.last == Some(AttackKind::Slam) => slammed(c, p, t / total, walk),
+        Mind::Recover { t, total } if c.last == Some(AttackKind::Throw) => thrown(c, p, t / total, walk),
         Mind::Recover { t, total } => match c.kind {
             ZombieKind::Sprinter => puffed(c, p, t / total),
             ZombieKind::Boxer => overreached(c, p, t / total),
@@ -931,7 +939,7 @@ pub fn prone(c: &Ctx, p: &mut Pose, pitch: f32) {
     p.pos = v3(0.0, 0.17 - 0.12 * pitch.cos() + c.rig.bulk * pitch.sin().max(0.0), -0.22 * pitch.sin());
 }
 
-fn hand_on_floor(c: &Ctx, p: &mut Pose, side: usize, at: Vec3) {
+pub fn hand_on_floor(c: &Ctx, p: &mut Pose, side: usize, at: Vec3) {
     let s = out(side);
     let glove = matches!(c.kind, ZombieKind::Boxer | ZombieKind::Rammer);
     let high = match c.kind {
@@ -955,6 +963,24 @@ fn upper(c: &Ctx, p: &mut Pose) {
         Mind::Strike { attack: AttackKind::Slam, t, total } => slam(c, p, t / total),
         Mind::Recover { t, total } if c.last == Some(AttackKind::Slam) && arms != [false, false] => {
             slammed(c, p, t / total, |c, p| drag_along(c, p, arms));
+        }
+        Mind::WindUp { attack: AttackKind::Throw, t, total } => load_throw(c, p, t / total),
+        Mind::Strike { attack: AttackKind::Throw, t, total } => let_go(c, p, t / total),
+        Mind::Recover { t, total } if c.last == Some(AttackKind::Throw) && arms != [false, false] => {
+            thrown(c, p, t / total, |c, p| drag_along(c, p, arms));
+        }
+        Mind::Roam | Mind::Recover { .. } if c.load.is_some() => {
+            // The hand that carries does not pull.
+            let hit = c.fighting_side();
+            let pulls = [LEFT, RIGHT].map(|side| arms[side] && side != hit);
+            if pulls == [false, false] {
+                rock_along(c, p);
+            } else {
+                drag_along(c, p, pulls);
+            }
+            if let Some(load) = c.load {
+                carry(c, p, load);
+            }
         }
         Mind::WindUp { attack: AttackKind::Headbutt, t, total } => {
             let u = t / total;

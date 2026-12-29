@@ -99,6 +99,11 @@ impl Sim {
         a.kind == ZombieKind::Rammer && shape_of(a.parts.with(b.parts)) == Shape::Whole && self.rammers_up() >= self.many().rammers
     }
 
+    /// The same for Lobbers.
+    pub(crate) fn one_lobber_too_many(&self, a: &Piece, b: &Piece) -> bool {
+        a.kind == ZombieKind::Lobber && shape_of(a.parts.with(b.parts)) == Shape::Whole && self.lobbers_up() >= self.lobbers_most()
+    }
+
     /// How near the nearest samurai on their feet is.
     pub(crate) fn danger(&self, at: Vec2) -> f32 {
         let standing = self.world.players.iter().filter(|s| s.connected && !matches!(s.stance, Stance::Down { .. }));
@@ -159,7 +164,8 @@ impl Sim {
     /// Whether there is a place for one more on its feet, if that is what these two would make: that alone decides who gets up.
     pub(crate) fn room_to_stand(&self, b: usize, p: usize, up: usize) -> bool {
         let (body, part) = (&self.world.pieces[b], &self.world.pieces[p]);
-        let too_many = || self.one_hugger_too_many(body, part) || self.one_rammer_too_many(body, part);
+        let too_many =
+            || self.one_hugger_too_many(body, part) || self.one_rammer_too_many(body, part) || self.one_lobber_too_many(body, part);
         shape_of(body.parts.with(part.parts)) != Shape::Whole || up < self.many().wholes && !too_many()
     }
 
@@ -313,7 +319,9 @@ impl Sim {
         } else {
             Mind::Tumble { t: 0.0, total: MEND_TUMBLE }
         };
-        self.extra[b] = Extra { hit_at: bruise, loose_at: self.extra[b].loose_at, ..Extra::default() };
+        // When it last threw is not forgotten over that.
+        let Extra { loose_at, threw_at, .. } = self.extra[b];
+        self.extra[b] = Extra { hit_at: bruise, loose_at, threw_at, ..Extra::default() };
         let (id, up) = (body.id, body.shape == Shape::Whole);
         if up {
             self.jam.fresh = self.world.tick;

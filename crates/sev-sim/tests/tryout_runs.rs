@@ -8,7 +8,7 @@ use glam::{vec2, Vec2};
 use sev_sim::bot::Bot;
 use sev_sim::cut::{radius_of, shape_of};
 use sev_sim::rng::Rng;
-use sev_sim::tune::{HIT_PAD, SAMURAI_RADIUS};
+use sev_sim::tune::{HIT_PAD, SAMURAI_RADIUS, THROW_RADIUS};
 use sev_sim::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -748,7 +748,9 @@ fn play(how: Play, seed: u64, immortal: bool, most: u32) -> Told {
                 t.faults.push(at(format!("not written as it should be: {p:?}")));
             }
             let r = radius_of(p.shape);
-            if !geom::is_free(Arena::fair(), p.pos, r - 0.02) || !p.pos.is_finite() || !p.vel.is_finite() || !p.yaw.is_finite() {
+            // What a Lobber has thrown is over everything.
+            let inside = geom::is_free(Arena::fair(), p.pos, r - 0.02) || matches!(p.mind, Mind::Thrown { .. });
+            if !inside || !p.pos.is_finite() || !p.vel.is_finite() || !p.yaw.is_finite() {
                 t.faults.push(at(format!("in a wall: {p:?}")));
             }
         }
@@ -795,6 +797,9 @@ fn play(how: Play, seed: u64, immortal: bool, most: u32) -> Told {
         }
         // Whoever has stopped being on its way, for whatever reason, has lain since then: for two seconds nothing may take it.
         stopped.extend(out.keys().filter(|id| !homeward.iter().any(|h| h.0 == **id)).map(|&id| (id, tick)));
+        // The same for what a Lobber is after, has or has thrown, until two seconds after that is down.
+        stopped.extend(s.loads().map(|l| (l.1, tick)));
+        stopped.extend(w.pieces.iter().filter(|p| matches!(p.mind, Mind::Thrown { .. })).map(|p| (p.id, tick)));
         // Nobody knows from outside which were struck on their way: so only what nothing has gone at for a while.
         let long = |t: Option<&u32>| t.is_none_or(|t| tick - t > 2 * TICK_HZ);
         let lies = |p: &Piece| long(struck.get(&p.id)) && long(stopped.get(&p.id)) && !homeward.iter().any(|h| h.0 == p.id);
@@ -958,6 +963,17 @@ fn play(how: Play, seed: u64, immortal: bool, most: u32) -> Told {
                         t.faults.push(at("hurt by nobody".into()));
                         continue;
                     };
+                    // What a Lobber threw has come down in this very tick: on whoever is in its circle.
+                    let fell = s.events().iter().find_map(|e| match e {
+                        Event::CameDown { piece: p, pos } if *p == piece => Some(*pos),
+                        _ => None,
+                    });
+                    if let Some(fell) = fell {
+                        if me.pos.distance(fell) > THROW_RADIUS + 1e-2 {
+                            t.faults.push(at(format!("hurt outside its circle: {p:?}")));
+                        }
+                        continue;
+                    }
                     let Mind::Strike { attack, .. } = p.mind else {
                         t.faults.push(at(format!("hurt by somebody at rest: {p:?}")));
                         continue;

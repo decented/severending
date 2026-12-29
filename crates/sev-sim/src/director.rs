@@ -49,6 +49,9 @@ pub(crate) struct Director {
     pub(crate) round_for: u8,
     /// Whether Rammers come too: in Endless and in the nights.
     pub(crate) rammers: bool,
+    /// Whether Lobbers do, by dice of their own, and what those have said of the next to come.
+    lobbers: Option<Rng>,
+    lobber_next: Option<bool>,
     pending: Option<(Response, ZombieKind, u8)>,
     skip: bool,
     last_used: [Option<u32>; 5],
@@ -60,6 +63,11 @@ pub(crate) struct Director {
 
 pub(crate) fn secs(t: f32) -> u32 {
     (t * TICK_HZ as f32) as u32
+}
+
+/// The first of these comes beside the others, who come when they would have come without it.
+fn comes_beside(kind: ZombieKind) -> bool {
+    matches!(kind, ZombieKind::Rammer | ZombieKind::Lobber)
 }
 
 impl Sim {
@@ -105,8 +113,8 @@ impl Sim {
                 self.next_batch(tick as f32 * DT, if gentle { GENTLE_GAP } else { 1.0 });
             }
             if self.must_come() && self.heads() < self.many().zombies {
-                // Whoever is next in the script does not wait for their turn, a first Rammer apart.
-                match self.director.script.iter_mut().find(|next| next.1 != ZombieKind::Rammer) {
+                // Whoever is next in the script does not wait for their turn, a first Rammer or Lobber apart.
+                match self.director.script.iter_mut().find(|next| !comes_beside(next.1)) {
                     Some(next) => next.0 = next.0.min(tick),
                     None => self.director.waiting = self.director.waiting.max(1),
                 }
@@ -124,7 +132,12 @@ impl Sim {
                 let rammer = self.rammer_next();
                 let walker = if night { self.tune().walkers[self.act() as usize] } else { SHUFFLERS };
                 let other = if self.rng.f32() < walker { ZombieKind::Shuffler } else { ZombieKind::Sprinter };
-                self.try_arrive(if rammer { ZombieKind::Rammer } else { other }, None, false)
+                let other = if !rammer && self.lobber_next() { ZombieKind::Lobber } else { other };
+                let came = self.try_arrive(if rammer { ZombieKind::Rammer } else { other }, None, false);
+                if came {
+                    self.director.lobber_next = None;
+                }
+                came
             };
             if !arrived {
                 break;
@@ -141,7 +154,7 @@ impl Sim {
             let came = at <= self.world.tick
                 && match kind {
                     // The first one comes beside the others: they come when they would have come without it.
-                    ZombieKind::Rammer => self.send_in(kind, gate, false),
+                    _ if comes_beside(kind) => self.send_in(kind, gate, false),
                     _ => self.try_arrive(kind, gate, false),
                 };
             if came {
@@ -173,6 +186,32 @@ impl Sim {
     pub fn keep_rammers_out(&mut self) {
         self.director.rammers = false;
         self.director.script.retain(|next| next.1 != ZombieKind::Rammer);
+    }
+
+    /// Lobbers come as well, at the fair and in the Bathhouse: the first after 60 to 75 s, then one in eight, and no more at a time than there may be.
+    pub(crate) fn let_lobbers_come(&mut self) {
+        if !matches!(self.config.place, Place::Fair | Place::Bath) {
+            return;
+        }
+        let mut dice = Rng::new(self.config.seed ^ 0x10bb);
+        let first = dice.range(LOBBER_FIRST.0, LOBBER_FIRST.1);
+        self.director.lobbers = Some(dice);
+        self.director.script.push((secs(first), ZombieKind::Lobber, None));
+    }
+
+    /// The same for Lobbers.
+    pub fn keep_lobbers_out(&mut self) {
+        self.director.lobbers = None;
+        self.director.script.retain(|next| next.1 != ZombieKind::Lobber);
+    }
+
+    /// Whether the next single is to be a Lobber: not before the first has come as it should. It is thrown for once for each who comes, however long they
+    /// have to wait for a gate.
+    fn lobber_next(&mut self) -> bool {
+        let awaited = self.director.script.iter().any(|next| next.1 == ZombieKind::Lobber);
+        let Some(dice) = self.director.lobbers.as_mut().filter(|_| !awaited) else { return false };
+        let is_one = *self.director.lobber_next.get_or_insert_with(|| dice.f32() < LOBBER_SHARE);
+        is_one && self.lobbers_up() < self.lobbers_most()
     }
 
     /// Whether the next single is to be a Rammer: not before the first has come as it should.
@@ -288,7 +327,7 @@ impl Sim {
         let far = |p: &Piece| self.here().map(|s| s.pos.distance(p.pos)).fold(f32::MAX, f32::min);
         let some = self.world.pieces.iter().enumerate().filter(|(_, p)| p.shape == Shape::Whole && p.mind == Mind::Roam);
         // Somebody with their arms full stays with what they are about.
-        let some = some.filter(|(_, p)| self.errand(p.id).is_none());
+        let some = some.filter(|(_, p)| !self.has_errand(p.id));
         some.map(move |(i, p)| (i, far(p))).filter(|s| s.1 > STRAGGLER)
     }
 

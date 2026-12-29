@@ -85,11 +85,20 @@ fn open_shared(port: u16) -> io::Result<UdpSocket> {
     use std::os::fd::{FromRawFd, OwnedFd};
     // SAFETY: plain socket calls on a descriptor created here and owned from the next line on; every pointer is to a live local.
     let socket = unsafe {
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
+        // Linux and Android close it on exec from the start. Elsewhere that is asked for right after.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let kind = libc::SOCK_DGRAM | libc::SOCK_CLOEXEC;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let kind = libc::SOCK_DGRAM;
+        let fd = libc::socket(libc::AF_INET, kind, 0);
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
         let owned = OwnedFd::from_raw_fd(fd);
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            return Err(io::Error::last_os_error());
+        }
         let on: libc::c_int = 1;
         let on_size = std::mem::size_of_val(&on) as libc::socklen_t;
         if libc::setsockopt(

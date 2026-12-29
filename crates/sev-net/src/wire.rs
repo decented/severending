@@ -21,7 +21,7 @@ pub const CHALLENGE_MAGIC: u8 = 0xa2;
 /// - what a guest reckons ahead by the rules: how a samurai moves, the arenas, the stalls and bells, and how long each attack takes.
 ///
 /// A test in `tests/version.rs` notices the first two. Nothing notices the last: the host puts it right, but it jerks.
-pub const PROTOCOL: u8 = 10;
+pub const PROTOCOL: u8 = 11;
 pub const HEADER: usize = 16;
 /// Most reliable messages one packet can carry.
 pub const MAX_MESSAGES: usize = 31;
@@ -441,7 +441,9 @@ pub fn event_fits(event: &Event, arena: &Arena) -> bool {
         Event::WindUp { .. } | Event::Strike { .. } | Event::Director(_) | Event::RunOver => true,
         Event::Beam { player, balance } => someone(player) && balance <= BALANCE,
         Event::Overboard { at, dir, .. } => at.iter().all(|v| v.is_finite()) && dir.is_finite(),
-        Event::Crumbled { pos, .. } | Event::Slammed { pos, .. } => pos.is_finite(),
+        Event::Crumbled { pos, .. } | Event::Slammed { pos, .. } | Event::CameDown { pos, .. } => {
+            pos.is_finite()
+        }
         Event::Flung { dir, .. } => dir.is_finite(),
         Event::Shoved { player, dir, .. } => someone(player) && dir.is_finite(),
         Event::Bumped {
@@ -453,6 +455,7 @@ pub fn event_fits(event: &Event, arena: &Arena) -> bool {
         Event::Horn
         | Event::TunnelIn
         | Event::Picked { .. }
+        | Event::Thrown { .. }
         | Event::Joined { .. }
         | Event::Drummed { .. }
         | Event::Homeward { .. }
@@ -813,10 +816,10 @@ mod tests {
         assert!(challenge(1, &numbers[0]).len() < packet, "{packet}");
     }
 
-    /// Version 9 and this one have nothing to say to each other, whichever of the two is hosting.
+    /// Version 10 and this one have nothing to say to each other, whichever of the two is hosting.
     #[test]
     fn the_version_before_is_refused() {
-        assert_eq!(PROTOCOL, 10);
+        assert_eq!(PROTOCOL, 11);
         let header = Header {
             session: 7,
             seq: 1,

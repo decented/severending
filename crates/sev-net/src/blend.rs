@@ -25,6 +25,7 @@ pub fn mind_time(mind: &Mind) -> Option<f32> {
         Mind::Roam | Mind::Held { .. } => None,
         Mind::Drum { t }
         | Mind::Away { t, .. }
+        | Mind::Thrown { t, .. }
         | Mind::Arrive { t }
         | Mind::Tumble { t, .. }
         | Mind::Tripped { t, .. }
@@ -44,7 +45,8 @@ fn mind_at(mind: Mind, now: f32) -> Mind {
         | Mind::WindUp { t, total, .. }
         | Mind::Strike { t, total, .. }
         | Mind::Recover { t, total }
-        | Mind::Away { t, total } => *t = now.clamp(0.0, total.max(0.0)),
+        | Mind::Away { t, total }
+        | Mind::Thrown { t, total } => *t = now.clamp(0.0, total.max(0.0)),
     }
     mind
 }

@@ -14,6 +14,8 @@ const SECS: f32 = 2.5;
 pub const MOST: usize = 2;
 /// A wind-up further off than this is nobody's business yet.
 const NEAR: f32 = 6.0;
+/// Something is thrown from up to nine metres off, and whoever throws takes a step or two before.
+const THROW_NEAR: f32 = sev_sim::tune::THROW.range + 2.0;
 /// Whatever has a line on the floor comes from further: a Rammer sets off from up to so far away. Off the walls it comes from any side.
 const LINE_NEAR: f32 = 11.0;
 
@@ -90,6 +92,11 @@ impl Captions {
                                     "Legs are about to charge"
                                 };
                                 self.say(text, Some(at));
+                            }
+                        } else if attack == AttackKind::Throw {
+                            // From whichever side: it comes down on you from above, and the call is heard before that.
+                            if to.length() < THROW_NEAR {
+                                self.say("A Lobber is about to throw", Some(at));
                             }
                         } else if to.length() < near(attack)
                             && to.normalize_or_zero().dot(facing) < -0.25
@@ -291,6 +298,32 @@ mod tests {
         // A leg that trips is like anybody else.
         let trip = said(Parts::LEG_R, AttackKind::Trip, tune::LEG_TRIP.wind, -1.0);
         assert_eq!(trip[0].text, "Attack coming from behind");
+    }
+
+    #[test]
+    fn a_throw_is_announced_from_any_side_with_the_way_to_who_throws() {
+        let view = crate::demo::view("night-lob").expect("a posed view");
+        let me = view.world.players[0].pos;
+        let throws = Event::WindUp {
+            piece: 1,
+            attack: AttackKind::Throw,
+        };
+        for (at, words) in [
+            (Vec2::new(0.0, -9.5), 1),
+            (Vec2::new(0.0, 9.5), 1),
+            (Vec2::new(8.0, 0.0), 1),
+            (Vec2::new(0.0, 11.5), 0),
+        ] {
+            let mut view = view.clone();
+            view.world.pieces[0].pos = me + at;
+            let mut c = Captions::default();
+            c.hear(&view, &[throws], &[]);
+            assert_eq!(c.list.len(), words, "{at}");
+            if let Some(said) = c.list.first() {
+                assert_eq!(said.text, "A Lobber is about to throw");
+                assert_eq!(said.at, Some(me + at));
+            }
+        }
     }
 
     #[test]

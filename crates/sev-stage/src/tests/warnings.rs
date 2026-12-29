@@ -4,8 +4,8 @@ use super::*;
 use sev_audio::{Offline, SR};
 use sev_sim::bot::Bot;
 
-/// Everybody who is in a run or a night so far, and the Rammer.
-const IN_PLAY: [AttackKind; 14] = [
+/// Everybody who is in a run or a night so far.
+const IN_PLAY: [AttackKind; 15] = [
     AttackKind::Swat,
     AttackKind::Dash,
     AttackKind::LegCharge,
@@ -20,6 +20,7 @@ const IN_PLAY: [AttackKind; 14] = [
     AttackKind::Spring,
     AttackKind::Slam,
     AttackKind::GlovePunch,
+    AttackKind::Throw,
 ];
 
 /// The sounds as a phone has them in this place.
@@ -37,6 +38,9 @@ fn asked(attack: AttackKind) -> Vec<Sound> {
     if attack == AttackKind::Ram {
         // Told by what its piece is at, whole or a pair of legs.
         return [Parts::ALL, Parts::LEGS].into_iter().flat_map(asked_of_a_run).collect();
+    }
+    if attack == AttackKind::Throw {
+        return asked_of_a_throw();
     }
     let mut cues = Cues::default();
     cues.begin(Vec3::ZERO, 0.0, DT);
@@ -58,6 +62,20 @@ fn asked_of_a_run(parts: Parts) -> Vec<Sound> {
         sim.world_mut().pieces[0].mind = Mind::WindUp { attack: AttackKind::Ram, t: n as f32 * DT, total };
         cues.begin(Vec3::ZERO, 0.0, DT);
         cues.runs(sim.world());
+        all.extend(cues.sounds.iter().copied());
+    }
+    all
+}
+
+/// Told by what its piece is at as well.
+fn asked_of_a_throw() -> Vec<Sound> {
+    let mut sim = quiet(1);
+    become_(&mut sim, ZombieKind::Lobber, Parts::ALL, Vec2::X);
+    let (mut cues, mut all) = (Cues::default(), Vec::new());
+    for n in 0..(tune::THROW.wind / DT) as u32 {
+        sim.world_mut().pieces[0].mind = Mind::WindUp { attack: AttackKind::Throw, t: n as f32 * DT, total: tune::THROW.wind };
+        cues.begin(Vec3::ZERO, 0.0, DT);
+        cues.throws(sim.world());
         all.extend(cues.sounds.iter().copied());
     }
     all
@@ -195,6 +213,8 @@ fn no_low_groan_says_that_a_blow_is_coming() {
 /// by itself.
 fn first_squeak(players: u8, seed: u64, tick: u32, attack: AttackKind) -> (usize, Vec<f32>) {
     let mut sim = Sim::new(RunConfig { players, scenario: Scenario::Run, seed, ..RunConfig::default() });
+    // As the round was when it was met.
+    sim.keep_lobbers_out();
     let late = 150 * TICK_HZ;
     (sim.world_mut().tick, sim.world_mut().score.ticks) = (late, late);
     let mut bots: Vec<Bot> = (0..players as usize).map(|k| Bot::new(k, seed * 7 + k as u64, 8)).collect();

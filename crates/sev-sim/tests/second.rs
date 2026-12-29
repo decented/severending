@@ -519,6 +519,17 @@ fn play(c: Setup, found: &mut Found) {
                 found.fault("hurt by nobody", || at(format!("{e:?}")));
                 continue;
             };
+            // What a Lobber threw has come down on them in this very tick: in its circle.
+            let fell = s.events().iter().find_map(|e| match e {
+                Event::CameDown { piece, pos } if *piece == id => Some(*pos),
+                _ => None,
+            });
+            if let Some(at_) = fell {
+                if w.players[k].pos.distance(at_) > THROW_RADIUS + 1e-2 {
+                    found.fault("hurt outside its circle", || at(format!("{e:?} {p:?}")));
+                }
+                continue;
+            }
             let Mind::Strike { attack, .. } = p.mind else {
                 found.fault("hurt by somebody at rest", || at(format!("{e:?} {p:?}")));
                 continue;
@@ -596,7 +607,9 @@ fn play(c: Setup, found: &mut Found) {
         let all: usize = (0..w.players.len()).map(at_it).sum();
         for k in 0..w.players.len() {
             if at_it(k) as u32 > TOKENS_MAX {
-                found.fault("too many at one", || at(format!("{} at {k}", at_it(k))));
+                let who = w.pieces.iter().filter(|p| p.target as usize == k).map(|p| (p.kind, p.shape, p.mind));
+                let who: Vec<_> = who.filter(|p| matches!(p.2, Mind::WindUp { .. } | Mind::Strike { .. })).collect();
+                found.fault("too many at one", || at(format!("{} at {k}: {who:?}", at_it(k))));
             }
         }
         if w.players.len() >= 3 && all as u32 > MOB_ATTACKERS {
@@ -606,12 +619,18 @@ fn play(c: Setup, found: &mut Found) {
         // Huggers and what they hold.
         let held: Vec<(&Piece, PieceId)> =
             w.pieces.iter().filter_map(|p| if let Mind::Held { by } = p.mind { Some((p, by)) } else { None }).collect();
-        if held.len() > HUGGERS {
-            found.fault("more held than huggers", || at(format!("{}", held.len())));
+        // A Lobber holds something as well.
+        let throws = |by: PieceId| w.pieces.iter().any(|h| h.id == by && h.kind == ZombieKind::Lobber);
+        let loads = held.iter().filter(|h| throws(h.1)).count();
+        if held.len() - loads > HUGGERS || loads > LOBBERS_MOST {
+            found.fault("more held than huggers", || at(format!("{} and {loads}", held.len() - loads)));
         }
         for (n, &(p, by)) in held.iter().enumerate() {
             match w.pieces.iter().find(|h| h.id == by) {
-                Some(h) if h.kind == ZombieKind::Hugger && h.shape == Shape::Whole => {
+                Some(h)
+                    if h.kind == ZombieKind::Hugger && h.shape == Shape::Whole
+                        || h.kind == ZombieKind::Lobber && matches!(h.shape, Shape::Whole | Shape::Upper) =>
+                {
                     // Checked after the hugger has moved on by one tick.
                     if h.pos.distance(p.pos) > 1.3 {
                         found.fault("held at arm's length and more", || at(format!("{} m {p:?} {h:?}", h.pos.distance(p.pos))));
@@ -803,6 +822,8 @@ fn wrong_with(s: &Sim) -> Vec<(&'static str, String)> {
             if off < r - 0.02 {
                 wrong.push(("a whole one in the pool", format!("{off} m {p:?}")));
             }
+        } else if matches!(p.mind, Mind::Thrown { .. }) {
+            // Over everything.
         } else if off >= r - 0.02 && !geom::is_free(arena, p.pos, r - 0.02) {
             wrong.push(("in a wall or outside", format!("{p:?}")));
         }

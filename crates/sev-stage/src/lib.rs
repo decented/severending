@@ -234,6 +234,7 @@ impl Stage {
         self.camera.reduced_shake = opts.reduced_shake;
         (self.second_palette, self.reduced_motion) = (opts.second_palette, opts.reduced_motion);
         self.clear();
+        self.cues.over = !opts.menu && view.world.over.is_some();
         if opts.menu != self.was_menu {
             self.was_menu = opts.menu;
             self.start_over();
@@ -259,6 +260,7 @@ impl Stage {
             self.cues.begin(self.scene.camera.target, self.camera.yaw, dt);
             self.hear(world, events, me);
             self.cues.runs(world);
+            self.cues.throws(world);
             let before = self.over.unwrap_or(0.0);
             if world.over.is_some() {
                 self.over = Some(before + dt);
@@ -621,6 +623,8 @@ impl Stage {
                 Event::Homeward { .. } => {}
                 Event::TunnelIn | Event::BellHit { .. } | Event::PlayerLeft { .. } => {}
                 Event::RamOver { .. } | Event::Flung { .. } | Event::Slammed { .. } | Event::Shoved { .. } => {}
+                // Seen by what the part itself is at: a guest may miss the word of it.
+                Event::Thrown { .. } | Event::CameDown { .. } => {}
                 Event::Bumped { player, piece, at, hard, rolled } => self.bump(world, (player as usize, me), piece, at, hard, rolled),
             }
         }
@@ -860,7 +864,9 @@ impl Stage {
     fn show_pieces(&mut self, world: &World, me: Option<usize>, focus: Vec3, dt: f32) {
         self.recast(world);
         self.said.clear();
-        if me.is_some() {
+        // The rules stand still from the end on, and leave what was announced where it was. Nothing comes of that any more.
+        let goes_on = world.over.is_none();
+        if me.is_some() && goes_on {
             let how = signs::How { second: self.second_palette, calm: self.reduced_motion };
             signs::draw(world, Vec2::new(focus.x, focus.z), how, &mut self.scene.decals, &mut self.said);
         }
@@ -876,10 +882,33 @@ impl Stage {
         let mut patter: Option<Vec3> = None;
         let clock = self.breath();
         let clock_before = std::mem::replace(&mut self.breathed, clock);
-        for (n, (a, p)) in actors.iter_mut().zip(&world.pieces).enumerate() {
+        // Whose hand somebody is in, if that is a Lobber's. Those come last: by then the hand is where it is in this picture.
+        let holder = |p: &Piece| match p.mind {
+            Mind::Held { by } => world.pieces.iter().position(|q| q.id == by && q.kind == ZombieKind::Lobber),
+            _ => None,
+        };
+        let all = || 0..actors.len().min(world.pieces.len());
+        let order: Vec<usize> = {
+            let (first, last): (Vec<_>, Vec<_>) = all().partition(|&n| holder(&world.pieces[n]).is_none());
+            first.into_iter().chain(last).collect()
+        };
+        for n in order {
+            let p = &world.pieces[n];
+            let up = |held: &Piece| (held.y / tune::HOLD_HEIGHT).clamp(0.0, 1.0);
+            let hand = holder(p).and_then(|h| {
+                let (a, q) = (actors.get(h)?, &world.pieces[h]);
+                Some(a.grip(&self.zombies[rig::body(rig::halves(q))], up(p)))
+            });
+            let load = if p.kind == ZombieKind::Lobber {
+                let held = world.pieces.iter().position(|q| matches!(q.mind, Mind::Held { by } if by == p.id));
+                held.and_then(|q| Some((up(&world.pieces[q]), actors.get(q)?.middle())))
+            } else {
+                None
+            };
+            let a = &mut actors[n];
             let rest = self.rests.get(n).copied().flatten();
             let rig = &self.zombies[rig::body(rig::halves(p))];
-            let homeward = p.homeward && matches!(p.mind, Mind::Roam) && world.over.is_none();
+            let homeward = p.homeward && matches!(p.mind, Mind::Roam) && goes_on;
             if a.bound_for_home(homeward) && self.set_out.iter().all(|s| s.0 != p.id) {
                 self.set_out.push((p.id, 0.0));
                 a.perk_up();
@@ -906,10 +935,11 @@ impl Stage {
             // The nearest samurai: a zombie by one is awake, and stands back in the dark if it is not attacking.
             let beside = world.players.iter().filter(|s| s.connected).map(|s| s.pos.distance(p.pos)).fold(f32::MAX, f32::min);
             let dozing = world.place == sev_sim::Place::Bath
+                && load.is_none()
                 && p.shape == Shape::Whole
                 && steam_at(world.score.ticks, p.pos) >= tune::STEAM_HIDES
                 && beside > if a.dozing { 2.8 } else { 3.4 };
-            a.update(p, rig, &Around { dt, clock, clock_before, prey, climb, carrying, rest, dozing }, &mut self.thuds);
+            a.update(p, rig, &Around { dt, clock, clock_before, prey, climb, carrying, load, hand, rest, dozing }, &mut self.thuds);
             // The line as announced; as long as the rules do not announce this one, as they have it for themselves.
             let announced = signs::is_announced(world, p);
             let way = charge_of(p, ground).filter(|_| !announced);
@@ -928,7 +958,7 @@ impl Stage {
                 let (time, second) = (self.time, self.second_palette);
                 let from = self.scene.decals.len();
                 warn(p, a, way.as_ref(), far, focus, time, second, &mut look, &mut self.scene.decals);
-                if announced {
+                if announced || !goes_on {
                     self.scene.decals.truncate(from);
                 }
                 a.signs = from..self.scene.decals.len();
@@ -954,6 +984,14 @@ impl Stage {
                             self.fx.puff(at, 0.7 * weight, Vec3::ZERO);
                         }
                         self.cues.play(Sfx::Land, 0.8 * weight, at, 0.85);
+                    }
+                    // On until about when it is down.
+                    Thud::Flies { at } => self.cues.whoosh(at + Vec3::Y),
+                    Thud::CameDown { at } => {
+                        if far < 14.0 {
+                            self.fx.puff(at, 0.9, Vec3::ZERO);
+                        }
+                        self.cues.comes_down(at);
                     }
                     Thud::Hop { at } => {
                         if far < 7.0 {
@@ -1002,6 +1040,18 @@ impl Stage {
                     self.fx.gate(at, false);
                 }
             }
+            // What is about to be thrown, and what is in the air, stands out as whoever throws it does.
+            let menace = match (p.mind, holder(p).map(|h| world.pieces[h].mind)) {
+                (Mind::Thrown { .. }, _) => 1.0,
+                (_, Some(Mind::WindUp { attack: AttackKind::Throw, t, .. })) => ramp(0.0, 0.16, t),
+                _ => 0.0,
+            };
+            if menace > 0.0 {
+                let band = attack_shape(AttackKind::Throw, ZombieKind::Lobber).0;
+                look.menace = menace;
+                look.glow = fx::glow_of(band, self.second_palette).map(|c| c * 0.30 * menace);
+                edge(&mut look, band, self.second_palette);
+            }
             let from = self.scene.instances.len();
             a.draw(rig, &look, &mut self.scene);
             a.drawn = from..self.scene.instances.len();
@@ -1020,7 +1070,9 @@ impl Stage {
             };
             if !matches!(p.mind, Mind::Arrive { t } if t < 0.7) {
                 let high = (a.middle().y - 0.6).max(0.0);
-                self.blob(middle, r, 0.40 / (1.0 + high));
+                // What is thrown at somebody has a shadow to go by, however high it is.
+                let deep = if matches!(p.mind, Mind::Thrown { .. }) { 0.55 } else { 0.40 / (1.0 + high) };
+                self.blob(middle, r, deep);
             }
         }
         self.actors = actors;

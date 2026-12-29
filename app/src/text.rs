@@ -49,6 +49,11 @@ pub fn final_blow(b: &FinalBlow, me: u8, seats: &[Seat]) -> String {
     };
     use AttackKind as A;
     match (b.shape, b.attack) {
+        // What is thrown does not fight: it is no hand by the ankle, and no arm that travels alone.
+        (Shape::Hand, A::Throw) => format!("A lobber threw {who} a hand. Overarm."),
+        (_, A::Throw) => {
+            format!("A lobber threw an arm at {who}. Somebody will want it back.")
+        }
         (Shape::Hand, A::GlovePunch) => {
             format!("A boxing glove with no boxer in it floored {who}.")
         }
@@ -135,6 +140,29 @@ mod tests {
             attack: AttackKind::Headbutt,
         };
         assert!(!final_blow(&b, 0, &[]).contains("swatted"), "with what?");
+    }
+
+    /// Whatever it has thrown: the rules name that as the one that hit.
+    #[test]
+    fn what_a_lobber_throws_has_a_line_of_its_own() {
+        let told = |shape, attack| {
+            let b = FinalBlow {
+                player: 0,
+                kind: ZombieKind::Lobber,
+                shape,
+                attack,
+            };
+            final_blow(&b, 0, &[])
+        };
+        let arm = "A lobber threw an arm at you. Somebody will want it back.";
+        assert_eq!(told(Shape::Arm, AttackKind::Throw), arm);
+        assert_eq!(told(Shape::Sleeve, AttackKind::Throw), arm);
+        assert_eq!(
+            told(Shape::Hand, AttackKind::Throw),
+            "A lobber threw you a hand. Overarm."
+        );
+        assert!(told(Shape::Whole, AttackKind::Swat).contains("swatted"));
+        assert!(told(Shape::Hand, AttackKind::Jab).contains("by the ankle"));
     }
 
     #[test]

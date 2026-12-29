@@ -385,6 +385,71 @@ fn with_its_samurai_gone_it_takes_another_in_reach() {
     }
 }
 
+/// If whoever it is after LEAVES while its line still turns, it takes another only where there is a place free, by the same rule as for everybody: else there
+/// would be five at one samurai from one tick to the next. With none free it breaks off, and its line is gone in the same tick.
+#[test]
+fn with_its_samurai_gone_it_goes_where_there_is_a_place() {
+    let me = TOP - vec2(0.0, 6.0);
+    let (near, further) = (TOP - vec2(3.0, 7.0), TOP - vec2(-3.0, 9.0));
+    // How many are at the near one and at the further one when it goes, and whom it is after then.
+    for (at_near, at_further, next) in [(4, 4, None), (3, 4, Some(1)), (4, 3, Some(2)), (0, 0, Some(1))] {
+        for after in [2, 20, 50] {
+            let who = format!("{at_near} and {at_further}, after {after} ticks");
+            let mut s = Sim::new(RunConfig { seed: 7, players: 3, scenario: Scenario::Run, ..RunConfig::default() });
+            // Late enough for four at each of them.
+            (s.world_mut().tick, s.world_mut().score.ticks) = (300 * TICK_HZ, 300 * TICK_HZ);
+            let at = [me, near, further];
+            let id = awake(&mut s, Rammer, Parts::ALL, TOP);
+            let mut ours = vec![id];
+            for (k, many) in [(1, at_near), (2, at_further)] {
+                for n in 0..many {
+                    let one = awake(&mut s, Shuffler, Parts::ALL, at[k] + geom::dir(n as f32 * 1.57) * 1.3);
+                    let p = s.world_mut().pieces.iter_mut().find(|p| p.id == one).unwrap();
+                    p.mind = Mind::WindUp { attack: AttackKind::Swat, t: 0.0, total: 1e3 };
+                    p.target = k as u8;
+                    ours.push(one);
+                }
+            }
+            let hold = |s: &mut Sim| {
+                for (p, at) in s.world_mut().players.iter_mut().zip(at) {
+                    (p.pos, p.vel, p.shield, p.balance) = (at, Vec2::ZERO, 1.0, 3);
+                }
+                hush(s, &ours);
+                s.step(&[]);
+            };
+            let line = |s: &Sim| s.world().ways.iter().any(|w| w.piece == id);
+            let attack = |p: &Piece| matches!(p.mind, Mind::WindUp { .. } | Mind::Strike { .. });
+            let at_one = |s: &Sim, k: u8| s.world().pieces.iter().filter(|p| attack(p) && p.target == k).count();
+            for _ in 0..300 {
+                hold(&mut s);
+                if winds_up(find(&s, id)).is_some() {
+                    break;
+                }
+            }
+            for _ in 1..after {
+                hold(&mut s);
+            }
+            assert_eq!((winds_up(find(&s, id)), find(&s, id).target, line(&s)), (Some(AttackKind::Ram), 0, true), "{who}");
+            s.set_here(0, false);
+            hold(&mut s);
+            let p = find(&s, id);
+            match next {
+                Some(k) => {
+                    assert_eq!((winds_up(p), p.target, line(&s)), (Some(AttackKind::Ram), k, true), "{who}");
+                    assert!(geom::dir(p.aim).distance((at[k as usize] - p.pos).normalize()) < 0.01, "{who}: it points elsewhere");
+                }
+                None => assert_eq!((p.mind, line(&s)), (Mind::Roam, false), "{who}: {} at the near one", at_one(&s, 1)),
+            }
+            for n in 0..120 {
+                let most = at_one(&s, 1).max(at_one(&s, 2));
+                assert!(most <= 4, "{who}: {most} at one, {n} ticks later");
+                assert!(line(&s) == attack(find(&s, id)), "{who}: a line of nothing, {n} ticks later");
+                hold(&mut s);
+            }
+        }
+    }
+}
+
 /// Whoever a run pushes aside does not end where another samurai stands or is being pushed to: two side by side in its way, and one standing just there.
 #[test]
 fn nobody_is_pushed_to_where_another_stands() {

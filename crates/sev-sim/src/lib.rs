@@ -9,6 +9,7 @@ pub mod geom;
 mod home;
 mod hug;
 mod jam;
+mod lob;
 mod mend;
 pub mod mind;
 pub mod nav;
@@ -27,6 +28,7 @@ mod way;
 
 pub use arena::{Arena, Ground};
 pub use bodies::{Body, Weight};
+pub use lob::{air_ticks, arc};
 pub use ram::{ram_clear, ram_of, slam_of, Ram, SlamRing};
 pub use types::*;
 pub use way::{charge_of, charge_path, Charge, ChargePath, WAY_POINTS};
@@ -69,6 +71,8 @@ struct Extra {
     /// The last run that it was in the way of, by whom and when it began; and when it was last flung.
     flung_by: (PieceId, u32),
     flung_at: u32,
+    /// When a Lobber last threw something, 0 if it never has.
+    threw_at: u32,
     /// How far it has yet to go aside for somebody who has rolled into it, or kicked it; and how far they push it in this tick.
     goes_aside: Vec2,
     sent_aside: Vec2,
@@ -77,6 +81,33 @@ struct Extra {
     pushed: [Vec2; 2],
     /// Where it last got on with that, and when; or, and then it says so, since when it has been out of reach.
     aside_at: (Vec2, u32, bool),
+    /// The wind-up, for whoever sees it late.
+    wound: Wound,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Wound {
+    /// Its first tick, how many it takes as a rule, and by how many it is longer now.
+    at: u32,
+    wind: u32,
+    more: u32,
+    /// An ankle grab or a sleeve's trip.
+    short: bool,
+    /// A bit per player whom it could reach as it began and who sees it late.
+    unseen: u8,
+    /// How many ticks after its first each of them had seen it. 0: not yet.
+    saw: [u32; MAX_PLAYERS],
+}
+
+/// What the host knows of how a guest sees its world: see [`Sim::set_sight`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Sight {
+    /// The newest tick that they had seen when they made the input used now.
+    pub seen: u32,
+    /// How many ticks go by, as a rule, from the first tick of something to the first in which an input of somebody who has seen it is used.
+    pub late: u8,
+    /// How much later than that it often is.
+    pub uneven: u8,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -119,6 +150,8 @@ pub struct Sim {
     jam: jam::Jam,
     /// Huggers and what they are fetching or carrying.
     hugs: hug::Hugs,
+    /// Lobbers, what they are after or hold, and what is in the air.
+    lobs: lob::Lobs,
     hash: nav::Hash,
     snag_wait: [f32; MAX_PLAYERS],
     /// Until the next bump into somebody is told, and the next kick of something small.
@@ -128,6 +161,10 @@ pub struct Sim {
     bodies: Vec<Body>,
     /// How many ticks later than the host each player sees things: see [`Sim::set_late`].
     late: [u8; MAX_PLAYERS],
+    /// The same without a limit, and what is known of what they have seen: see [`Sim::set_sight`].
+    all_late: [u8; MAX_PLAYERS],
+    sight: [Option<Sight>; MAX_PLAYERS],
+    pace: tune::Pace,
     director: director::Director,
     knockdown_tick: Option<u32>,
     last_blow: Option<FinalBlow>,
@@ -171,6 +208,8 @@ impl Sim {
         jam.way = grid.field();
         let mut hugs = hug::Hugs::default();
         hugs.fields.iter_mut().for_each(|f| *f = grid.field());
+        let mut lobs = lob::Lobs::default();
+        lobs.fields.iter_mut().for_each(|f| *f = grid.field());
         let mut director = director::Director::default();
         director.round_way = grid.field();
         let swing = || SwingLog { hit: Vec::with_capacity(tune::CEILING + 1), ..Default::default() };
@@ -196,6 +235,7 @@ impl Sim {
             shoved: Default::default(),
             jam,
             hugs,
+            lobs,
             fields: std::array::from_fn(|_| grid.field()),
             nav: grid,
             hash: nav::Hash::for_so_many(tune::CEILING + 1),
@@ -204,6 +244,9 @@ impl Sim {
             near: Vec::with_capacity(tune::CEILING + 1),
             bodies: Vec::with_capacity(tune::CEILING + 1),
             late: [0; MAX_PLAYERS],
+            all_late: [0; MAX_PLAYERS],
+            sight: [None; MAX_PLAYERS],
+            pace: tune::PACE,
             director,
             knockdown_tick: None,
             last_blow: None,
@@ -272,9 +315,23 @@ impl Sim {
         }
     }
 
+    /// For the network: `late` as in [`Sim::set_late`], but without a limit, and what `player` had seen when they made the input used in the coming tick.
+    /// `None` for whoever plays on the host, and for a phone that has said nothing new for so long that no wait would help it. To be called before
+    /// every tick. It changes nothing with [`tune::Pace::Flat`].
+    pub fn set_sight(&mut self, player: usize, late: u8, sight: Option<Sight>) {
+        if player < MAX_PLAYERS {
+            (self.all_late[player], self.sight[player]) = (late, sight);
+        }
+    }
+
+    pub fn set_pace(&mut self, pace: tune::Pace) {
+        self.pace = pace;
+    }
+
     /// Advance one tick. `inputs[i]` is player `i`; missing entries mean no input.
     pub fn step(&mut self, inputs: &[PlayerInput]) {
         self.advance(inputs);
+        self.rub_out_circles();
         self.mark_homeward();
         self.announce();
     }
@@ -301,6 +358,7 @@ impl Sim {
         self.step_homes();
         self.step_mends();
         self.step_hugs();
+        self.step_lobs();
         self.step_jam();
         self.think();
         self.separate();
@@ -310,6 +368,7 @@ impl Sim {
         self.stand_apart();
         let mut hurt = [false; MAX_PLAYERS];
         self.resolve_hits(&mut hurt);
+        self.come_down(&mut hurt);
         self.shield_the_moved(&hurt);
         self.rescue(&hurt);
         if self.check_over() {

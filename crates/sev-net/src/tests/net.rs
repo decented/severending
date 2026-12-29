@@ -15,7 +15,7 @@ use sev_sim::cut::shape_of;
 use sev_sim::tune::{DASH_SPEED, DASH_TIME};
 use sev_sim::{
     Action, AttackKind, Event, FinalBlow, Mind, Parts, Piece, PieceId, PlayerInput, RunConfig,
-    Scenario, Shape, Sim, Stall, Stance, Swing, Way, World, ZombieKind, DT, MAX_PLAYERS,
+    Scenario, Shape, Sight, Sim, Stall, Stance, Swing, Way, World, ZombieKind, DT, MAX_PLAYERS,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -100,6 +100,15 @@ pub const POOR: Weather = Weather {
     rate: 0.0,
 };
 
+/// What a way across the internet does that the tables of weather leave out. Nothing, as a rule.
+#[derive(Clone, Copy, Default)]
+pub struct Twist {
+    /// Seconds that the way towards the host takes longer than the way back, half of it taken from that.
+    pub uphill: f64,
+    /// The chance of a packet to be the first of a gap in which everything that way is lost, and how long one is, in seconds.
+    pub gaps: (f64, f64),
+}
+
 /// Packets a socket keeps for a host that does not read them.
 const SOCKET: usize = 128;
 
@@ -120,6 +129,9 @@ pub struct Net {
     pub stuck_until: f64,
     /// Phones with weather of their own, by number.
     pub special: Vec<(usize, Weather)>,
+    pub twist: Twist,
+    /// Until when everything is lost, towards the host and towards the guest.
+    gone_until: [f64; 2],
     /// Links do not say whose they are, as over Bluetooth.
     pub nameless: bool,
     /// Phones out of range: nothing of theirs arrives, nothing reaches them and they cannot dial.
@@ -149,6 +161,8 @@ impl Wire {
             up: [true, true],
             stuck_until: 0.0,
             special: Vec::new(),
+            twist: Twist::default(),
+            gone_until: [0.0; 2],
             nameless: false,
             cut: Vec::new(),
             dice: Dice(seed),
@@ -281,7 +295,13 @@ impl Link for End {
         let owner = net.owners[self.id];
         let special = net.special.iter().find(|s| s.0 == owner);
         let weather = special.map_or(net.weather, |s| s.1);
-        let up = net.up[to] && !net.cut.contains(&owner);
+        let twist = net.twist;
+        // Nobody rolls for it where there are none: the other tests' dice fall as they did.
+        if twist.gaps.0 > 0.0 && net.now >= net.gone_until[to] && net.dice.unit() < twist.gaps.0 {
+            net.gone_until[to] = net.now + twist.gaps.1;
+        }
+        let up = net.up[to] && !net.cut.contains(&owner) && net.now >= net.gone_until[to];
+        let uphill = twist.uphill * if to == HOST { 0.5 } else { -0.5 };
         let copies = 1 + (net.dice.unit() < weather.twice) as usize;
         for _ in 0..copies {
             let lost = net.dice.unit() < weather.loss;
@@ -292,7 +312,8 @@ impl Link for End {
             } else {
                 net.now
             };
-            let due = leaves + weather.latency + (net.dice.unit() * 2.0 - 1.0) * weather.jitter;
+            let due =
+                leaves + weather.latency + uphill + (net.dice.unit() * 2.0 - 1.0) * weather.jitter;
             net.sent += 1;
             if up && !lost && net.pipes[self.id][self.side].closed.is_none() {
                 net.pipes[self.id][to]
@@ -676,6 +697,9 @@ impl Run for Watched {
     fn set_late(&mut self, player: u8, ticks: u8) {
         script(|s| s.late[player as usize] = ticks);
         self.0.set_late(player as usize, ticks);
+    }
+    fn set_sight(&mut self, player: u8, late: u8, sight: Option<Sight>) {
+        self.0.set_sight(player as usize, late, sight);
     }
     fn set_here(&mut self, player: u8, here: bool) {
         script(|s| s.here.push((self.0.world().tick, player, here)));

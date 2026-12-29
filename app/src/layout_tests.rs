@@ -771,6 +771,15 @@ fn seen_at(g: &Game, phone: usize, at: glam::Vec3) -> Option<egui::Pos2> {
 fn first_meeting(attack: sev_sim::AttackKind, far: f32, side: f32) -> sev_net::View {
     use sev_sim::{tune, Mind};
     let slam = attack == sev_sim::AttackKind::Slam;
+    if attack == sev_sim::AttackKind::Throw {
+        // Straight at your samurai: its circle is round that one's feet.
+        let mut view = demo::view("night-lob").expect("posed");
+        let me = view.world.players[0].pos;
+        let at = me + glam::Vec2::new(side.sin(), -side.cos()) * far;
+        view.world.pieces[0].pos = at;
+        view.world.pieces.last_mut().expect("its load").pos = at.move_towards(me, 0.5);
+        return view;
+    }
     let mut view = demo::view(if slam { "night-slam" } else { "night-ram" }).expect("posed");
     let me = view.world.players[0].pos;
     let p = &mut view.world.pieces[0];
@@ -786,6 +795,7 @@ fn first_meeting(attack: sev_sim::AttackKind, far: f32, side: f32) -> sev_net::V
         t: 0.2,
         total,
     };
+    demo::lay_lines(&mut view.world);
     view
 }
 
@@ -802,6 +812,7 @@ fn what_helps_is_said_beside_the_line_and_not_on_it() {
             for (attack, dists) in [
                 (AttackKind::Ram, &[4.0, 7.0, 11.0][..]),
                 (AttackKind::Slam, &[1.5, 4.5][..]),
+                (AttackKind::Throw, &[3.0, 6.0, 9.0][..]),
             ] {
                 for &far in dists {
                     for side in 0..8 {
@@ -875,10 +886,12 @@ fn what_helps_is_said_beside_the_line_and_not_on_it() {
                             let plate = g.tip_plate().expect("still there");
                             let on_it = found.iter().filter(|w| overlap(w.ink, plate));
                             let said: String = on_it.map(|w| w.text.as_str()).collect();
-                            let lines: &[&str] = if attack == AttackKind::Ram {
-                                &["Rammer! Step off its line.", "Step off its line!"]
-                            } else {
-                                &["Get out of the circle, or jump!"]
+                            let lines: &[&str] = match attack {
+                                AttackKind::Ram => {
+                                    &["Rammer! Step off its line.", "Step off its line!"]
+                                }
+                                AttackKind::Slam => &["Get out of the circle, or jump!"],
+                                _ => &["Step out of the circle."],
                             };
                             let said = said.replace('\n', " ");
                             assert!(lines.contains(&said.as_str()), "{what}: {said}");
@@ -896,6 +909,20 @@ fn what_helps_is_said_beside_the_line_and_not_on_it() {
                                         .is_some_and(|p| plate.contains(p))
                                 })
                             });
+                            // Nor on the circle of a throw, or on the way there through the air.
+                            let radius = sev_sim::tune::THROW_RADIUS;
+                            let lob = attack == AttackKind::Throw
+                                && ((0..16).any(|k| {
+                                    let turn = std::f32::consts::TAU * k as f32 / 16.0;
+                                    let at = me + glam::Vec2::from_angle(turn) * radius;
+                                    seen_at(&g, phone, Vec3::new(at.x, 0.0, at.y))
+                                        .is_some_and(|p| plate.contains(p))
+                                }) || (0..=40).any(|k| {
+                                    let (at, high) = sev_sim::arc(from, me, k as f32 / 40.0);
+                                    seen_at(&g, phone, Vec3::new(at.x, high, at.y))
+                                        .is_some_and(|p| plate.contains(p))
+                                }));
+                            let covers = covers || lob;
                             // Behind the samurai, where a run ends, it may lie on the line. Only counted.
                             let on = (me - from).normalize_or_zero();
                             let past = (sev_sim::tune::RAM.travel - far).max(0.0);

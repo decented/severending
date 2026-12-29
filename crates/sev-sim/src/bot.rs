@@ -6,7 +6,7 @@ use crate::nav::{Field, Grid};
 use crate::passage::end_point;
 use crate::ram::{ram_of, slam_of};
 use crate::rng::Rng;
-use crate::tune::{DASH_SPEED, HOP_SPEED, RAM, RAM_TURNS, RUN_SPEED};
+use crate::tune::{DASH_SPEED, HOP_SPEED, RAM, RAM_TURNS, RUN_SPEED, THROW, THROW_AIR};
 use crate::types::*;
 use crate::way::{charge_of, Charge};
 use glam::{vec2, Vec2};
@@ -97,7 +97,10 @@ impl Bot {
         let goal = friend.unwrap_or(route[self.at]);
 
         // Threats about to land here.
-        self.seen.retain(|s| w.pieces.iter().any(|p| p.id == s.0 && matches!(p.mind, Mind::WindUp { .. } | Mind::Strike { .. })));
+        self.seen.retain(|s| {
+            w.pieces.iter().any(|p| p.id == s.0 && matches!(p.mind, Mind::WindUp { .. } | Mind::Strike { .. }))
+                || w.circles.iter().any(|c| c.piece == s.0)
+        });
         let mut aside = Vec2::ZERO;
         let mut lanes: Vec<(Vec2, f32)> = Vec::new();
         // Crooked lines as the floor shows them, bends and all.
@@ -107,6 +110,8 @@ impl Bot {
         let mut rings: Vec<Vec2> = Vec::new();
         for p in &w.pieces {
             let (attack, left, origin) = match p.mind {
+                // Where that comes down says its circle, see below.
+                Mind::WindUp { attack: AttackKind::Throw, .. } | Mind::Strike { attack: AttackKind::Throw, .. } => continue,
                 Mind::WindUp { attack, t, total } => (attack, total - t, p.pos),
                 // What a runner has already passed is safe again.
                 Mind::Strike { attack, .. } if crate::mind::is_charge(attack) => (attack, 0.0, p.pos),
@@ -167,6 +172,23 @@ impl Bot {
                 Band::Low if left < 0.2 => action = Some(Action::Jump),
                 Band::High if left < 0.2 => action = Some(Action::Roll),
                 _ => {}
+            }
+        }
+
+        // What a Lobber throws or is about to throw: out of the circle, there is nothing else to do. It takes a moment to see as well.
+        let thrown = |id: PieceId| w.pieces.iter().any(|p| p.id == id && matches!(p.mind, Mind::Held { .. } | Mind::Thrown { .. }));
+        for c in w.circles.iter().filter(|c| thrown(c.piece)) {
+            let noticed = match self.seen.iter().find(|s| s.0 == c.piece) {
+                Some(s) => s.1,
+                None => {
+                    let noticed = self.rng.below(self.misses) != 0;
+                    self.seen.push((c.piece, noticed));
+                    noticed
+                }
+            };
+            let left = c.lands.saturating_sub(w.tick) as f32 * DT;
+            if noticed && left <= THROW.wind + THROW_AIR - SEES_AFTER && c.at.distance(me.pos) < c.radius + 0.3 {
+                rings.push(c.at);
             }
         }
 

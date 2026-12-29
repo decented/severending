@@ -8,6 +8,7 @@ use crate::replica::Replica;
 use crate::rules::Rules;
 use crate::session::{Connect, Stats, KEEP_ALIVE, SILENCE, WINDOW};
 use crate::snapshot::{Globals, InputReport};
+use crate::steady::Steady;
 use crate::wire::{
     clean_guest, control, event_fits, random, read_challenge, read_message, read_refusal, Hello,
     Message, Nonce, SeatInfo, Stage, ToGuest, ToHost, Token,
@@ -160,6 +161,7 @@ pub struct Joined {
     config: RunConfig,
     next: RunConfig,
     pub(crate) replica: Replica,
+    steady: Steady,
     pub(crate) predictor: Predictor,
 
     pub events: Vec<Event>,
@@ -230,6 +232,7 @@ impl Joined {
             config,
             next: config,
             replica: Replica::new(),
+            steady: Steady::default(),
             predictor: Predictor::new(1, start),
             events: Vec::new(),
             view: View {
@@ -376,6 +379,7 @@ impl Joined {
         self.replica.me = Some((self.seat, self.predictor.view().pos));
         self.replica.show(&mut self.view.world);
         self.predictor.show_others(dt, &mut self.view.world.pieces);
+        self.steady.show(&mut self.view.world.pieces);
         let first = self.events.len();
         self.replica.take_events(&mut self.events);
         let mut i = first;

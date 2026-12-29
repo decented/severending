@@ -333,7 +333,7 @@ impl Sim {
         while self.world.pieces.len() > CEILING {
             let pieces = &self.world.pieces;
             let busy = |p: &Piece| {
-                matches!(p.mind, Mind::WindUp { .. } | Mind::Strike { .. } | Mind::Held { .. })
+                matches!(p.mind, Mind::WindUp { .. } | Mind::Strike { .. } | Mind::Held { .. } | Mind::Thrown { .. })
                     || self.homes.of(p.id).is_some()
                     || self.mend_of(p.id).is_some()
                     || self.wanted(p.id)

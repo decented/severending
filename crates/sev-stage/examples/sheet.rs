@@ -1683,6 +1683,136 @@ fn bumps(gpu: &mut Gpu, library: &Library, out: &Path) {
     }
 }
 
+/// A Lobber's throw by the rules and from the camera of the game: whole and as a torso, at the Fair and in the Bathhouse, in both sets of colours. Every picture
+/// is cut out of a frame of the size of a phone, point for point.
+fn lobber(root: &Path, out: &Path) {
+    std::fs::create_dir_all(out).expect("output dir");
+    let arm = Parts::ARM_L.with(Parts::PALM_L).with(Parts::FINGERS_L);
+    let torso = Parts::ALL.without(Parts::LEGS);
+    let names = [
+        "fetching",
+        "taking",
+        "up",
+        "holding",
+        "wind-up",
+        "right back",
+        "lets go",
+        "in the air",
+        "at the top",
+        "coming down",
+        "down",
+        "after",
+    ];
+    println!("  each: {names:?}");
+    for (place, me, what) in [(Place::Fair, vec2(0.0, 15.0), "fair"), (Place::Bath, vec2(0.0, 9.0), "bath")] {
+        let (library, mut gpu) = gpu_for(root, place);
+        carried(&mut gpu, &library, place, me).save(&out.join(format!("lobber_{what}_carrying.png")));
+        for (body, parts, second_palette, load) in [
+            ("whole", Parts::ALL, false, arm),
+            ("torso", torso, false, arm),
+            ("palette2", Parts::ALL, true, arm),
+            ("hand", Parts::ALL, false, Parts::PALM_L.with(Parts::FINGERS_L)),
+        ] {
+            let mut sim =
+                Sim::new(RunConfig { players: 1, scenario: Scenario::Quiet, aim_assist: false, place, seed: 5, ..RunConfig::default() });
+            sim.world_mut().players[0].pos = me;
+            sim.world_mut().pieces.clear();
+            let mut add = |kind, parts, at, mind| {
+                let id = sim.spawn_zombie(kind, at, 0.0);
+                let p = sim.world_mut().pieces.last_mut().expect("just put there");
+                (p.parts, p.shape, p.mind, p.vel) = (parts, cut::shape_of(parts), mind, Vec2::ZERO);
+                id
+            };
+            // A torso crawls on towards it while it fetches, and from too near it swats.
+            let (from, beside, wide) =
+                if parts == torso { (me - vec2(4.4, 3.8), vec2(-1.4, 0.8), 860) } else { (me - vec2(1.2, 5.0), vec2(2.0, 0.6), 620) };
+            let lobber = add(ZombieKind::Lobber, parts, from, Mind::Roam);
+            let part = add(ZombieKind::Shuffler, load, from + beside, Mind::Tripped { t: 0.0, total: 1e9 });
+            let mut stage = Stage::new(&library);
+            let opts = StageOptions { second_palette, ..StageOptions::default() };
+            for _ in 0..90 {
+                stage.frame(&view_of(&sim), &[], DT, &opts);
+            }
+            let mut settled = 0;
+            let mut all: Vec<Picture> = Vec::new();
+            for n in 0..1500 {
+                sim.world_mut().players[0].balance = 3;
+                sim.step(&[PlayerInput::default()]);
+                let scene = stage.frame(&view_of(&sim), sim.events(), DT, &opts);
+                let of = |id| sim.world().pieces.iter().find(|p| p.id == id).expect("there");
+                let (l, p) = (of(lobber), of(part));
+                let up = p.y / tune::HOLD_HEIGHT;
+                settled += u32::from(up >= 1.0);
+                let due = match all.len() {
+                    0 => l.pos.distance(p.pos) < 1.4,
+                    1 => up > 0.35,
+                    2 => up > 0.7,
+                    // A torso throws at once.
+                    3 => settled > if parts == torso { 0 } else { 14 },
+                    4 => matches!(l.mind, Mind::WindUp { attack: AttackKind::Throw, t, .. } if t > 0.4),
+                    5 => matches!(l.mind, Mind::WindUp { attack: AttackKind::Throw, t, .. } if t > 0.98),
+                    6 => matches!(p.mind, Mind::Thrown { .. }),
+                    7 => matches!(p.mind, Mind::Thrown { t, .. } if t > 0.16),
+                    8 => matches!(p.mind, Mind::Thrown { t, .. } if t > 0.36),
+                    9 => matches!(p.mind, Mind::Thrown { t, .. } if t > 0.58),
+                    10 => matches!(p.mind, Mind::Tumble { .. }),
+                    _ => matches!(p.mind, Mind::Tumble { t, .. } if t > 0.2),
+                };
+                if due {
+                    let big = gpu.shoot(scene, (2400, 1080));
+                    let to = (from + (me - from) * 0.45) + vec2(0.4, 0.0);
+                    all.push(window(&big, scene, Vec3::new(to.x, 0.9, to.y), (wide, 760)));
+                }
+                if all.len() == names.len() {
+                    println!("  {what} {body}: {n} ticks");
+                    break;
+                }
+            }
+            if all.len() < names.len() {
+                println!("  {what} {body}: only {} of {}, {:?}", all.len(), names.len(), sim.world().pieces);
+                continue;
+            }
+            side_by_side(&all, if parts == torso { 4 } else { 6 }).save(&out.join(format!("lobber_{what}_{body}.png")));
+        }
+    }
+}
+
+/// Too near for a throw it backs away with what it has: a row of steps for a whole one, and one for a torso.
+fn carried(gpu: &mut Gpu, library: &Library, place: Place, me: Vec2) -> Picture {
+    let arm = Parts::ARM_L.with(Parts::PALM_L).with(Parts::FINGERS_L);
+    let mut all = Vec::new();
+    for parts in [Parts::ALL, Parts::ALL.without(Parts::LEGS)] {
+        let mut sim =
+            Sim::new(RunConfig { players: 1, scenario: Scenario::Quiet, aim_assist: false, place, seed: 5, ..RunConfig::default() });
+        sim.world_mut().players[0].pos = me;
+        sim.world_mut().pieces.clear();
+        let from = me - vec2(0.8, 2.3);
+        for (kind, parts, at, mind) in [
+            (ZombieKind::Lobber, parts, from, Mind::Roam),
+            (ZombieKind::Shuffler, arm, from + vec2(1.0, -0.4), Mind::Tripped { t: 0.0, total: 1e9 }),
+        ] {
+            sim.spawn_zombie(kind, at, 0.0);
+            let p = sim.world_mut().pieces.last_mut().expect("just put there");
+            (p.parts, p.shape, p.mind, p.vel) = (parts, cut::shape_of(parts), mind, Vec2::ZERO);
+        }
+        let mut stage = Stage::new(library);
+        let (mut held, most) = (0, all.len() + 6);
+        for _ in 0..600 {
+            sim.world_mut().players[0].balance = 3;
+            sim.step(&[PlayerInput::default()]);
+            let scene = stage.frame(&view_of(&sim), sim.events(), DT, &StageOptions::default());
+            let has = sim.world().pieces.iter().any(|p| matches!(p.mind, Mind::Held { .. }));
+            held += u32::from(has);
+            if has && held % 9 == 6 && all.len() < most {
+                let big = gpu.shoot(scene, (2400, 1080));
+                all.push(window(&big, scene, Vec3::new(me.x - 0.6, 0.9, me.y - 2.4), (560, 560)));
+            }
+        }
+    }
+    assert_eq!(all.len(), 12, "a row for each");
+    side_by_side(&all, 6)
+}
+
 /// Parts that run home in the Try-out, by the rules and from the camera of the game: setting out, running, arriving, and a full floor.
 fn home(gpu: &mut Gpu, library: &Library, out: &Path) {
     use ZombieKind::{Boxer, Shuffler, Sprinter};
@@ -1988,6 +2118,9 @@ fn main() {
     }
     if wanted.iter().any(|w| w == "home") {
         home(&mut gpu, &library, &std::env::var_os("OUT").map_or(out.clone(), PathBuf::from));
+    }
+    if wanted.iter().any(|w| w == "lobber") {
+        lobber(&root, &std::env::var_os("OUT").map_or(out.clone(), PathBuf::from));
     }
     if wanted.iter().any(|w| w == "pops") {
         pops(&mut gpu, &library, &std::env::var_os("OUT").map_or(out.clone(), PathBuf::from));

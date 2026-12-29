@@ -28,6 +28,10 @@ fn length(points: &[Vec2]) -> f32 {
 /// Whether the line or the circle under a piece's attack is among those announced: then nothing else is drawn for it.
 pub fn is_announced(world: &World, p: &Piece) -> bool {
     let (Mind::WindUp { attack, .. } | Mind::Strike { attack, .. }) = p.mind else { return false };
+    // Its circle lies where the throw comes down, and is that of the part that is thrown.
+    if attack == AttackKind::Throw {
+        return true;
+    }
     match attack_shape(attack, p.kind).1 {
         Footprint::Lane { .. } => world.ways.iter().any(|w| w.piece == p.id),
         Footprint::Circle { .. } => world.circles.iter().any(|c| c.piece == p.id),

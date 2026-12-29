@@ -153,6 +153,8 @@ pub struct Hero {
     slip: [Vec2; 2],
     /// The axis each elbow folds about, as the chest sees it.
     fold: [Vec3; 2],
+    /// The axis each knee folds about, as the hips see it.
+    knee: [Vec3; 2],
     /// How far each hand is out of its way to keep clear of its shoulder, and where from the shoulder that has put it, as the chest sees it.
     dodge: [Vec3; 2],
     hand: [Vec3; 2],
@@ -252,6 +254,7 @@ impl Default for Hero {
             print: [None; 2],
             slip: [Vec2::ZERO; 2],
             fold: [Vec3::ZERO; 2],
+            knee: [Vec3::ZERO; 2],
             dodge: [Vec3::ZERO; 2],
             hand: [Vec3::ZERO; 2],
             turning: 0.0,
@@ -318,6 +321,8 @@ const STRIDE: f32 = 2.45;
 const DUTY: f32 = 0.24;
 /// Hip to ankle with the knee bent as far as it goes.
 const FOLD: f32 = 0.27;
+/// How fast a knee goes round to its other side in a stumble at the most, in radians a second.
+const KNEE_TURNS: f32 = 9.0;
 /// Shoulder to wrist, likewise, and how fast a hand whose way leads nearer than that goes round the shoulder, in radians a second.
 const ELBOW: f32 = 0.17;
 const ROUND: f32 = 36.0;
@@ -1084,7 +1089,20 @@ impl Hero {
             let clear = vec2(to.x - from.x, to.z - from.z).length_squared() - FOLD * FOLD;
             let most = from.y + clear.abs().sqrt().copysign(clear);
             to.y = to.y.min(lerp(to.y, most, self.upright));
-            let bent = rig.leg[i].bend(from, to, hinge);
+            // A foot that is held up beside the hip in a stumble goes by where the knee has no side of its own: there it whipped across and back within
+            // two pictures. It goes round at a pace of its own, as an elbow does.
+            let line = (to - from).normalize_or(Vec3::NEG_Y);
+            let want = (hinge - line * hinge.dot(line)).normalize_or(Vec3::ZERO);
+            let old = b.hip * self.knee[i];
+            let old = (old - line * old.dot(line)).normalize_or(want);
+            let axis = if matches!(s.stance, Stance::Stumble { .. }) {
+                let off = line.dot(old.cross(want)).atan2(old.dot(want));
+                exp(line * off.clamp(-KNEE_TURNS * dt, KNEE_TURNS * dt)) * old
+            } else {
+                hinge
+            };
+            self.knee[i] = b.hip.conjugate() * axis.normalize_or(want);
+            let bent = rig.leg[i].bend(from, to, axis);
             let knee = from + bent.first * rig.leg[i].a;
             set(self, thigh, from, bent.first);
             set(self, shin, knee, bent.second);

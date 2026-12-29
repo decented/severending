@@ -256,7 +256,7 @@ impl Sim {
         for _ in self.extra.iter().filter(|e| e.off).count()..TURN_BACK {
             let free = |i: &usize| {
                 let p = &self.world.pieces[*i];
-                p.shape == Shape::Whole && p.mind == Mind::Roam && !self.extra[*i].off && self.errand(p.id).is_none()
+                p.shape == Shape::Whole && p.mind == Mind::Roam && !self.extra[*i].off && !self.has_errand(p.id)
             };
             let last = (0..self.world.pieces.len()).filter(free).map(|i| (i, far(self, i))).max_by(|a, b| a.1.total_cmp(&b.1));
             let Some((i, _)) = last.filter(|l| l.1 > TURN_FROM) else { break };

@@ -17,15 +17,16 @@ use sev_sim::cut::{radius_of, shape_of};
 use sev_sim::geom::{dir, is_free, left, yaw_of};
 use sev_sim::mind::footprint_hits;
 use sev_sim::tune::{
-    HIT_PAD, HOP_LENGTH, LEG_RAM_GIRTH, RAM_GIRTH, RUN_SPEED, SAMURAI_RADIUS, STALL_DOWN,
+    Pace, HIT_PAD, HOP_LENGTH, LEG_RAM_GIRTH, RAM_GIRTH, RUN_SPEED, SAMURAI_RADIUS, STALL_DOWN,
 };
 use sev_sim::{
     attack_shape, charge_path, is_charge, Action, Arena, AttackKind, Band, Event, Footprint,
-    Ground, Mind, Parts, Piece, PieceId, Place, PlayerInput, RunConfig, Scenario, Shape, Sim,
-    Stall, Stance, World, ZombieKind, DT,
+    Ground, Mind, Parts, Piece, PieceId, Place, PlayerInput, RunConfig, Scenario, Shape, Sight,
+    Sim, Stall, Stance, World, ZombieKind, DT,
 };
 use std::cell::{Cell, RefCell};
 
+mod fair;
 mod places;
 
 const HAND: Parts = Parts::PALM_L.with(Parts::FINGERS_L);
@@ -279,6 +280,10 @@ impl Log {
 thread_local! {
     static PLAN: Cell<Option<Plan>> = const { Cell::new(None) };
     static LOG: RefCell<Log> = RefCell::default();
+    /// The rule for longer wind-ups.
+    static PACE: Cell<Pace> = const { Cell::new(sev_sim::tune::PACE) };
+    /// Nothing gets through either way from this tick of the host's on, for so many seconds.
+    static FADE: Cell<Option<(u32, f64)>> = const { Cell::new(None) };
 }
 
 /// The real simulation, with one attack staged in it and written down. What the phones are shown is kept beside it: a crowd, if there is one. The lines
@@ -303,6 +308,7 @@ impl Stage {
         if plan.place == Place::Bath {
             corners = corners.map(|c| c * Vec2::new(0.975, 0.985));
         }
+        sim.set_pace(PACE.get());
         corners.sort_by(|a, b| b.distance(plan.at).total_cmp(&a.distance(plan.at)));
         for (k, s) in sim.world_mut().players.iter_mut().enumerate() {
             s.pos = if k == plan.seat { plan.at } else { corners[0] };
@@ -447,6 +453,9 @@ impl Run for Stage {
         self.late[player as usize] = ticks;
         self.sim.set_late(player as usize, ticks);
     }
+    fn set_sight(&mut self, player: u8, late: u8, sight: Option<Sight>) {
+        self.sim.set_sight(player as usize, late, sight);
+    }
 }
 
 /// These stalls lie across their gaps and stay there.
@@ -554,6 +563,7 @@ struct Radio {
     weather: Weather,
     carrier: Carrier,
     pieces: usize,
+    twist: Twist,
 }
 
 const GOOD_WIFI: Radio = Radio {
@@ -561,6 +571,10 @@ const GOOD_WIFI: Radio = Radio {
     weather: CALM,
     carrier: Carrier::Wifi,
     pieces: 0,
+    twist: Twist {
+        uphill: 0.0,
+        gaps: (0.0, 0.0),
+    },
 };
 const BAD_WIFI: Radio = Radio {
     name: "bad Wi-Fi",
@@ -659,6 +673,7 @@ fn phones(radio: &Radio, plan: &Plan) -> Duo {
         ..*plan
     }));
     let wire = Wire::new(plan.seed, radio.weather);
+    wire.net().twist = radio.twist;
     let host = Session::host_with(
         guest("Heron", 3),
         RunConfig {
@@ -716,6 +731,11 @@ fn watched(radio: &Radio, plan: &Plan, start: Option<(usize, Way)>, to_the_end: 
         }
         duo.pass(0.001);
         let now = duo.wire.net().now;
+        if let Some((from, long)) = FADE.get() {
+            let since = ran.get(from as usize).copied().filter(|t| *t > 0.0);
+            duo.wire
+                .set_up(since.is_none_or(|t| !(t..t + long).contains(&now)));
+        }
         let (wound, over) = LOG.with_borrow(|l| (l.wound, l.over));
         if seen.wound_at == 0.0 && wound.is_some() {
             seen.wound_at = now;

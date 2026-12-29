@@ -1,4 +1,5 @@
-//! One line the first time a Rammer is about to run near you, and the first time what is left of one is about to slam: what helps against it.
+//! One line the first time a Rammer is about to run near you, the first time what is left of one is about to slam, and the first time something is
+//! about to be thrown at where you are: what helps against it.
 
 use super::hud::{mouth, project};
 use super::*;
@@ -6,13 +7,14 @@ use egui::{pos2, vec2, Pos2, Rect, Stroke};
 use glam::{Vec2, Vec3};
 use sev_net::{Phase, View};
 use sev_render::Camera;
-use sev_sim::{tune, Arena, AttackKind, Mind, Piece, PieceId, Samurai, Scenario, Stance};
+use sev_sim::{tune, Arena, AttackKind, Mind, Piece, PieceId, Samurai, Scenario, Stance, World};
 use std::cell::Cell;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tip {
     Run,
     Slam,
+    Lob,
 }
 
 impl Tip {
@@ -20,6 +22,7 @@ impl Tip {
         match self {
             Tip::Run => "Rammer! Step off its line.",
             Tip::Slam => "Get out of the circle, or jump!",
+            Tip::Lob => "Step out of the circle.",
         }
     }
 
@@ -27,18 +30,46 @@ impl Tip {
     fn short(self) -> &'static str {
         match self {
             Tip::Run => "Step off its line!",
-            Tip::Slam => self.line(),
+            Tip::Slam | Tip::Lob => self.line(),
         }
     }
 }
 
-/// How long each is up.
+/// How long each is up. The one about a run is gone with the run if that is over before.
 const SECS: f32 = 3.0;
 /// How long it has to have stood, if something has it go early, to count as said.
 const ENOUGH: f32 = 1.5;
 /// From how far away, in metres: a run comes from up to eleven.
 const RUN_NEAR: f32 = 12.0;
 const SLAM_NEAR: f32 = 5.0;
+/// How far outside a throw's circle it still is about you.
+const LOB_NEAR: f32 = 0.6;
+
+/// A throw as its circle has it.
+#[derive(Clone, Copy, Debug)]
+struct Lob {
+    /// What is thrown, where that comes down and in which tick.
+    load: PieceId,
+    spot: Vec2,
+    lands: u32,
+}
+
+/// Every circle of something in somebody's hand, and who winds up with that.
+fn lobs(world: &World) -> impl Iterator<Item = (&Piece, Lob)> {
+    world.circles.iter().filter_map(|c| {
+        let load = world.pieces.iter().find(|p| p.id == c.piece)?;
+        let Mind::Held { by } = load.mind else {
+            return None;
+        };
+        let from = world.pieces.iter().find(|p| p.id == by)?;
+        let lob = Lob {
+            load: c.piece,
+            spot: c.at,
+            lands: c.lands,
+        };
+        Some((from, lob))
+    })
+}
 
 struct Now {
     tip: Tip,
@@ -46,6 +77,11 @@ struct Now {
     /// Who it is about, and where that one was last.
     piece: PieceId,
     at: Vec2,
+    /// Whom that one is after.
+    after: u8,
+    /// It runs already.
+    runs: bool,
+    lob: Option<Lob>,
     /// It does not count as said: there is no place for it, or there was not for long enough.
     unsaid: bool,
     /// It has gone early, and does not come back for this wind-up or run.
@@ -59,6 +95,7 @@ struct Now {
 pub struct Tips {
     ran: bool,
     slammed: bool,
+    lobbed: bool,
     now: Option<Now>,
     /// Where it stands and in which of its forms, for as long as nothing gets in its way there.
     spot: Cell<Option<(Pos2, usize)>>,
@@ -80,6 +117,7 @@ impl Tips {
             match now.tip {
                 Tip::Run => self.ran = false,
                 Tip::Slam => self.slammed = false,
+                Tip::Lob => self.lobbed = false,
             }
         }
     }
@@ -103,6 +141,7 @@ impl Tips {
             _ => {}
         }
         let world = &view.world;
+        let line = |p: &Piece| world.ways.iter().any(|w| w.piece == p.id);
         let plays = view.phase == Phase::Playing
             && world.over.is_none()
             && matches!(view.config.scenario, Scenario::Night | Scenario::Run);
@@ -117,6 +156,55 @@ impl Tips {
             self.drop_now();
             return;
         };
+        // A throw that is called off takes its circle with it: there is nothing to step out of, and it was not said.
+        if let Some((now, lob)) = self.now.as_mut().and_then(|n| n.lob.map(|l| (n, l))) {
+            match world.circles.iter().find(|c| c.piece == lob.load) {
+                Some(c) => {
+                    now.lob = Some(Lob {
+                        spot: c.at,
+                        lands: c.lands,
+                        ..lob
+                    })
+                }
+                None if world.tick + 1 < lob.lands => {
+                    now.unsaid = true;
+                    self.drop_now();
+                }
+                None => {}
+            }
+        }
+        // So does a run: with the line on the floor there is nothing to step off. Broken off before it ran it was not said, over it was.
+        if let Some(now) = self.now.as_mut().filter(|n| n.tip == Tip::Run) {
+            let p = world.pieces.iter().find(|p| p.id == now.piece);
+            // Broken off and begun again at once it has no line for some pictures on a phone that joined.
+            match p.filter(|p| line(p)).map(|p| (p.mind, p.target)) {
+                Some((
+                    Mind::WindUp {
+                        attack: AttackKind::Ram,
+                        ..
+                    },
+                    after,
+                )) => {
+                    // It has turned to your samurai: that is another line, and the first about it for you.
+                    if after == view.me && std::mem::replace(&mut now.after, after) != after {
+                        (now.age, now.went) = (0.0, false);
+                        now.moved.set(false);
+                        self.spot.set(None);
+                    }
+                }
+                Some((
+                    Mind::Strike {
+                        attack: AttackKind::Ram,
+                        ..
+                    },
+                    _,
+                )) => now.runs = true,
+                _ => {
+                    now.unsaid |= !now.runs;
+                    self.drop_now();
+                }
+            }
+        }
         if let Some(now) = &mut self.now {
             if !now.unsaid {
                 now.age += dt;
@@ -124,10 +212,10 @@ impl Tips {
             let p = world.pieces.iter().find(|p| p.id == now.piece);
             // Without a place it is tried again as long as this wind-up or run goes on, so that it still fits.
             let goes_on = |p: &Piece| {
-                let run = if now.tip == Tip::Run {
-                    AttackKind::Ram
-                } else {
-                    AttackKind::Slam
+                let run = match now.tip {
+                    Tip::Run => AttackKind::Ram,
+                    Tip::Slam => AttackKind::Slam,
+                    Tip::Lob => AttackKind::Throw,
                 };
                 matches!(p.mind, Mind::WindUp { attack, .. } | Mind::Strike { attack, .. } if attack == run)
             };
@@ -144,8 +232,10 @@ impl Tips {
             (Tip::Slam, AttackKind::Slam, SLAM_NEAR, &mut self.slammed),
         ] {
             let far = |p: &Piece| p.pos.distance(me.pos);
-            let begins =
-                |p: &&Piece| matches!(p.mind, Mind::WindUp { attack: a, .. } if a == attack);
+            let begins = |p: &&Piece| {
+                matches!(p.mind, Mind::WindUp { attack: a, .. } if a == attack)
+                    && (tip != Tip::Run || line(p))
+            };
             let first = world
                 .pieces
                 .iter()
@@ -160,6 +250,9 @@ impl Tips {
                     age: 0.0,
                     piece: p.id,
                     at: p.pos,
+                    after: p.target,
+                    runs: false,
+                    lob: None,
                     unsaid: false,
                     went: false,
                     moved: Cell::new(false),
@@ -168,6 +261,27 @@ impl Tips {
                 self.room.set(None);
                 return;
             }
+        }
+        // Told by the circle and not by who throws: that one may be nine metres off, or mean somebody else.
+        let far = |l: &Lob| l.spot.distance(me.pos);
+        let first = lobs(world)
+            .filter(|(_, l)| far(l) <= tune::THROW_RADIUS + LOB_NEAR && world.tick < l.lands)
+            .min_by(|a, b| a.1.lands.cmp(&b.1.lands));
+        if let Some((from, lob)) = first.filter(|_| !std::mem::replace(&mut self.lobbed, true)) {
+            self.now = Some(Now {
+                tip: Tip::Lob,
+                age: 0.0,
+                piece: from.id,
+                at: from.pos,
+                after: from.target,
+                runs: false,
+                lob: Some(lob),
+                unsaid: false,
+                went: false,
+                moved: Cell::new(false),
+            });
+            self.spot.set(None);
+            self.room.set(None);
         }
     }
 
@@ -183,7 +297,7 @@ impl Tips {
             return;
         }
         let floor = between(ui, camera, now, me.pos);
-        let others = others(ui, camera, view, now.piece);
+        let others = others(ui, camera, view, now);
         let end = far_end(ui, camera, now, me.pos);
         // On one line or on two; where that has no room beside the floor in question, the short sentence, and then smaller, but not smaller than the
         // points under the clock.
@@ -321,11 +435,23 @@ fn circle(ui: &Ui, camera: &Camera, at: Vec2, radius: f32) -> Rect {
 }
 
 /// What must stay in sight, as it is seen: the floor between whoever it is about and your samurai, both of them as tall as they are, and the circle of a
-/// slam.
+/// slam, or that of a throw and its way through the air.
 fn between(ui: &Ui, camera: &Camera, now: &Now, me: Vec2) -> Vec<Rect> {
     let mut all: Vec<Rect> = strip(ui, camera, [now.at, me], 0.7, 2.0, 24).collect();
     if now.tip == Tip::Slam {
         all.push(circle(ui, camera, now.at, tune::SLAM_RADIUS));
+    }
+    if let Some(lob) = now.lob {
+        all.push(circle(ui, camera, lob.spot, tune::THROW_RADIUS));
+        all.extend((1..16).map(|k| {
+            let (at, high) = sev_sim::arc(now.at, lob.spot, k as f32 / 16.0);
+            let ends = [high - 0.3, high + 0.3].map(|y| [-0.3, 0.3].map(|x| (x, y)));
+            let round = ends
+                .as_flattened()
+                .iter()
+                .map(|(x, y)| seen(ui, camera, at + Vec2::X * *x, y.max(0.0)));
+            bounds(&round.collect::<Vec<_>>())
+        }));
     }
     all
 }
@@ -340,9 +466,10 @@ fn far_end(ui: &Ui, camera: &Camera, now: &Now, me: Vec2) -> Vec<Rect> {
     strip(ui, camera, [me, me + on * past], 0.7, 0.0, 16).collect()
 }
 
-/// What else has to be acted on, besides the one it is about: whoever else winds up or runs, with their line or circle as announced, a partner who is
-/// down with the ring, and the entrance of the way out with the mark over it.
-fn others(ui: &Ui, camera: &Camera, view: &View, about: PieceId) -> Vec<Rect> {
+/// What else has to be acted on, besides the one it is about: whoever else winds up or runs, with their line or circle as announced, whatever else is
+/// thrown, a partner who is down with the ring, and the entrance of the way out with the mark over it.
+fn others(ui: &Ui, camera: &Camera, view: &View, now: &Now) -> Vec<Rect> {
+    let about = now.piece;
     let world = &view.world;
     let body = |at: Vec2, half: f32, high: f32| {
         let corners = [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y].map(|d| at + d * half);
@@ -365,10 +492,12 @@ fn others(ui: &Ui, camera: &Camera, view: &View, about: PieceId) -> Vec<Rect> {
                 all.extend(strip(ui, camera, [leg[0], leg[1]], w.half, 0.0, steps));
             }
         }
-        let circles = world.circles.iter().filter(|c| c.piece == p.id);
-        let coming = circles.filter(|c| world.tick < c.lands);
-        all.extend(coming.map(|c| circle(ui, camera, c.at, c.radius)));
     }
+    // The circle of a throw belongs to what is thrown, not to who throws it.
+    let own = |id| id == about || now.lob.is_some_and(|l| l.load == id);
+    let circles = world.circles.iter().filter(|c| !own(c.piece));
+    let coming = circles.filter(|c| world.tick < c.lands);
+    all.extend(coming.map(|c| circle(ui, camera, c.at, c.radius)));
     for (i, p) in world.players.iter().enumerate() {
         if i != view.me as usize && p.connected && matches!(p.stance, Stance::Down { .. }) {
             all.push(body(p.pos, 0.8, 1.0));
@@ -426,12 +555,21 @@ mod tests {
             t: 0.1,
             total,
         };
+        crate::demo::lay_lines(&mut view.world);
         view
     }
 
     fn said(tips: &mut Tips, view: &View) -> Option<Tip> {
         tips.follow(view, DT);
         tips.now()
+    }
+
+    fn runs(secs: f32) -> Mind {
+        Mind::Strike {
+            attack: AttackKind::Ram,
+            t: 0.1,
+            total: secs,
+        }
     }
 
     #[test]
@@ -442,12 +580,73 @@ mod tests {
             calm.world.pieces[0].mind = Mind::Roam;
             assert_eq!(said(&mut tips, &calm), None);
             assert_eq!(said(&mut tips, &night(attack, 3.0)), Some(tip));
-            // The wind-up is long over, the line stays for its time.
+            // The wind-up is long over, the line stays for its time: about a run as long as that goes on, about a slam in any case.
+            if tip == Tip::Run {
+                calm.world.pieces[0].mind = runs(9.0);
+            }
             let more = (0..400)
                 .take_while(|_| said(&mut tips, &calm).is_some())
                 .count();
             assert!((more as f32 * DT - 3.0).abs() < 0.05, "{more} pictures");
             assert_eq!(said(&mut tips, &night(attack, 3.0)), None, "never again");
+        }
+    }
+
+    /// Broken off, struck, gone or without a line: as there is no run any more nothing is said of it, from the same picture on, and the next one
+    /// brings it again. A run that has been run was explained, and what was said of it goes as it ends.
+    #[test]
+    fn a_run_that_is_called_off_was_not_explained() {
+        let mut tips = Tips::default();
+        let near = night(AttackKind::Ram, 6.0);
+        let ends: [fn(&mut View); 4] = [
+            |v| v.world.pieces[0].mind = Mind::Roam,
+            |v| v.world.pieces[0].mind = Mind::Tripped { t: 0.0, total: 2.0 },
+            |v| v.world.pieces.clear(),
+            |v| v.world.ways.clear(),
+        ];
+        for (n, end) in ends.into_iter().enumerate() {
+            for after in [1, 40, 83] {
+                for _ in 0..after {
+                    assert_eq!(said(&mut tips, &near), Some(Tip::Run), "{n}, {after}");
+                }
+                let mut view = night(AttackKind::Ram, 6.0);
+                end(&mut view);
+                assert_eq!(said(&mut tips, &view), None, "{n}, {after}");
+            }
+        }
+        for _ in 0..80 {
+            assert_eq!(said(&mut tips, &near), Some(Tip::Run));
+        }
+        let mut view = night(AttackKind::Ram, 6.0);
+        view.world.pieces[0].mind = runs(0.6);
+        for _ in 0..36 {
+            assert_eq!(said(&mut tips, &view), Some(Tip::Run), "it runs");
+        }
+        view.world.pieces[0].mind = Mind::Recover { t: 0.0, total: 1.6 };
+        assert_eq!(said(&mut tips, &view), None, "it is over");
+        assert_eq!(said(&mut tips, &near), None, "never again");
+    }
+
+    /// Whoever it turns to is told as if it had just begun, for as long as anybody. For everybody else nothing begins.
+    #[test]
+    fn whoever_a_rammer_turns_to_is_told_from_the_beginning() {
+        for me in [0, 1] {
+            let mut tips = Tips::default();
+            let mut view = night(AttackKind::Ram, 6.0);
+            view.world.players[1] = Samurai::at(view.world.players[0].pos + Vec2::X);
+            view.world.players.push(Samurai::at(Vec2::new(4.0, 1.0)));
+            view.me = me;
+            view.world.pieces[0].target = 2;
+            for _ in 0..60 {
+                assert_eq!(said(&mut tips, &view), Some(Tip::Run));
+            }
+            view.world.players[2].connected = false;
+            view.world.pieces[0].target = 1;
+            let more = (0..400)
+                .take_while(|_| said(&mut tips, &view).is_some())
+                .count();
+            let due = if me == 1 { 3.0 } else { 2.0 };
+            assert!((more as f32 * DT - due).abs() < 0.05, "{me}: {more}");
         }
     }
 
@@ -472,6 +671,64 @@ mod tests {
         assert_eq!(with(&|v| v.world.players[0].stance = lies), None);
         // The other one is down: that is no matter.
         assert_eq!(with(&|v| v.world.players[1].stance = lies), Some(Tip::Run));
+    }
+
+    /// Somebody `far` metres off winds up a throw at `spot` from your samurai, a second and a half before it is down.
+    fn lob(far: f32, spot: f32) -> View {
+        let mut view = crate::demo::view("night-lob").expect("a posed view");
+        let me = view.world.players[0].pos;
+        view.world.pieces[0].pos = me + Vec2::new(0.0, far);
+        view.world.circles[0].at = me + Vec2::new(spot, 0.0);
+        view.world.circles[0].lands = view.world.tick + 90;
+        view
+    }
+
+    #[test]
+    fn a_throw_is_explained_to_whoever_it_comes_down_on() {
+        let first = |view: &View| said(&mut Tips::default(), view);
+        assert_eq!(first(&lob(9.0, 0.0)), Some(Tip::Lob));
+        assert_eq!(first(&lob(9.0, 1.4)), Some(Tip::Lob));
+        assert_eq!(first(&lob(3.0, 1.6)), None, "it is thrown at somebody else");
+        let mut bare = lob(5.0, 0.0);
+        bare.world.circles.clear();
+        assert_eq!(first(&bare), None);
+        let (band, _) = attack_shape(AttackKind::Throw, ZombieKind::Lobber);
+        assert_eq!(band, Band::All);
+        assert!(!Tip::Lob.line().contains("jump") && Tip::Lob.line().contains("circle"));
+    }
+
+    /// It stays for its three seconds, though the part is down long before; never again after that. Called off, in the hand or a moment later, it goes in
+    /// the same picture and comes back the next time.
+    #[test]
+    fn a_throw_that_is_called_off_was_not_explained() {
+        let mut tips = Tips::default();
+        for after in [1, 40, 85] {
+            let mut view = lob(6.0, 0.3);
+            for _ in 0..after {
+                assert_eq!(said(&mut tips, &view), Some(Tip::Lob), "{after}");
+                view.world.tick += 1;
+            }
+            view.world.circles.clear();
+            view.world.pieces[0].mind = Mind::Tripped { t: 0.0, total: 2.0 };
+            assert_eq!(said(&mut tips, &view), None, "{after}");
+        }
+        let mut view = lob(6.0, 0.3);
+        let mut shown = 0;
+        for _ in 0..400 {
+            shown += u32::from(said(&mut tips, &view).is_some());
+            view.world.tick += 1;
+            if view
+                .world
+                .circles
+                .first()
+                .is_some_and(|c| view.world.tick >= c.lands)
+            {
+                view.world.circles.clear();
+                view.world.pieces[0].mind = Mind::Roam;
+            }
+        }
+        assert!((shown as f32 * DT - 3.0).abs() < 0.05, "{shown} pictures");
+        assert_eq!(said(&mut tips, &lob(6.0, 0.3)), None, "never again");
     }
 
     /// Whoever could not be told the first time is told the next; a pause does not use the line up; and it goes as one falls.

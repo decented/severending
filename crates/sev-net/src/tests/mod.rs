@@ -16,6 +16,7 @@ pub mod late;
 mod limits;
 mod links;
 mod lobby;
+mod lobs;
 pub mod made;
 mod narrow;
 pub mod net;

@@ -7,7 +7,11 @@ use crate::{Carrier, Phase};
 use glam::Vec2;
 use sev_sim::cut::radius_of;
 use sev_sim::tune::SAMURAI_RADIUS;
-use sev_sim::{Action, Event, Mind, RunConfig, Scenario, Shape, Stance, Swing, World};
+use sev_sim::{
+    Action, AttackKind, Event, Mind, RunConfig, Scenario, Shape, Sim, Stance, Swing, Way, World,
+    ZombieKind,
+};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Every zombie of the run is on screen with as much of it as the host has, however it has been cut up.
@@ -1090,5 +1094,164 @@ fn a_runner_going_by_hurts_the_guest_only_if_it_touches() {
     // If the word of it is lost, it is said again: mostly that comes within 0.4 s of the touch.
     let long = after(LATEST_AGAIN);
     red.ask(long <= 2, format!("{long} later than {LATEST_AGAIN} ticks"));
+    red.tell();
+}
+
+/// Whom a Rammer is after, and its line.
+type Aim = (Option<u8>, Option<Way>);
+
+thread_local! {
+    /// How many are at the second samurai already, and the tick in which the Rammer began to wind up.
+    static AT_THEM: Cell<usize> = const { Cell::new(0) };
+    static BEGAN: Cell<u32> = const { Cell::new(0) };
+    /// Whom it was after in each tick, and its line.
+    static LINES: RefCell<BTreeMap<u32, Aim>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+const RAMMER_AT: Vec2 = Vec2::new(0.0, 15.0);
+
+/// A Rammer that runs at the third samurai, with four who are at the first already and some at the second: more than four are at nobody.
+fn one_rammer(sim: &mut Sim) {
+    let at = [
+        RAMMER_AT + Vec2::new(3.0, -9.0),
+        RAMMER_AT + Vec2::new(-3.0, -7.0),
+        RAMMER_AT + Vec2::new(0.0, -6.0),
+    ];
+    let is_there = |w: &World| w.pieces.iter().any(|p| p.kind == ZombieKind::Rammer);
+    if !is_there(sim.world()) {
+        sim.world_mut().pieces.clear();
+        sim.spawn_zombie(ZombieKind::Rammer, RAMMER_AT, std::f32::consts::PI);
+        for (k, many) in [4, AT_THEM.get()].into_iter().enumerate() {
+            for n in 0..many {
+                let place = at[k] + Vec2::from_angle(n as f32 * 1.57) * 1.3;
+                sim.spawn_zombie(ZombieKind::Shuffler, place, 0.0);
+                sim.world_mut().pieces.last_mut().unwrap().target = k as u8;
+            }
+        }
+    }
+    let begins = sim.world().tick == 300 * 60 + 90;
+    let w = sim.world_mut();
+    for (s, at) in w.players.iter_mut().zip(at) {
+        (s.pos, s.vel) = (at, Vec2::ZERO);
+    }
+    let still = Mind::Tripped { t: 0.0, total: 1e3 };
+    for p in w.pieces.iter_mut() {
+        let one = (p.kind, p.mind);
+        p.mind = match one {
+            (ZombieKind::Rammer, _) if begins => Mind::Roam,
+            (ZombieKind::Rammer, Mind::Arrive { .. }) => still,
+            (ZombieKind::Shuffler, Mind::WindUp { .. }) => p.mind,
+            (ZombieKind::Shuffler, _) => Mind::WindUp {
+                attack: AttackKind::Swat,
+                t: 0.0,
+                total: 50.0,
+            },
+            _ => p.mind,
+        };
+    }
+}
+
+fn note_line(w: &World, _: &[Event]) {
+    let Some(p) = w.pieces.iter().find(|p| p.kind == ZombieKind::Rammer) else {
+        return;
+    };
+    let winds = is_running(&p.mind);
+    if winds && BEGAN.get() == 0 {
+        BEGAN.set(w.tick);
+    }
+    let way = w.ways.iter().find(|w| w.piece == p.id).copied();
+    LINES.with_borrow_mut(|all| all.insert(w.tick, (winds.then_some(p.target), way)));
+}
+
+fn is_running(mind: &Mind) -> bool {
+    matches!(
+        mind,
+        Mind::WindUp {
+            attack: AttackKind::Ram,
+            ..
+        } | Mind::Strike {
+            attack: AttackKind::Ram,
+            ..
+        }
+    )
+}
+
+/// The one a Rammer is about to run at says goodbye. With no place free at the others it leaves off, and with the word of that its line and its wind-up are
+/// gone on the phone that goes on as well, so that there is nothing to stamp, to call or to warn of. With one free it turns to that one, on both.
+#[test]
+fn a_rammer_whose_samurai_says_goodbye() {
+    let mut red = Red::default();
+    for (weather, link) in [(CALM, "calm"), (POOR, "poor")] {
+        for (at_them, next) in [(4, None), (3, Some(1))] {
+            let who = format!("{link}, {at_them} at the second");
+            AT_THEM.set(at_them);
+            BEGAN.set(0);
+            LINES.take();
+            script(|s| {
+                *s = Script {
+                    no_knockdowns: true,
+                    shielded: true,
+                    skip_to: 300,
+                    stage: Some(one_rammer),
+                    each_tick: Some(note_line),
+                    ..Default::default()
+                }
+            });
+            let run = RunConfig {
+                players: 3,
+                ..config(Scenario::Quiet)
+            };
+            let mut party = Party::new(3, 90 + at_them as u64, weather, run);
+            party.phones.iter_mut().for_each(|p| p.thumb.idle = true);
+            party.play();
+            let mut gone = false;
+            let (mut with_line, mut without) = (0, 0);
+            for _ in 0..400 {
+                party.pass(1.0 / 60.0);
+                let began = BEGAN.get();
+                if !gone && began > 0 && party.phones[0].world().tick >= began + 20 {
+                    party.phones[2].session.leave();
+                    gone = true;
+                }
+                let newest = party.phones[1].session.guest_for_tests().replica.newest;
+                let Some((after, line)) = LINES.with_borrow(|all| all.get(&newest).copied()) else {
+                    continue;
+                };
+                let w = party.phones[1].world();
+                let Some(p) = w.pieces.iter().find(|p| p.kind == ZombieKind::Rammer) else {
+                    continue;
+                };
+                let shown = w.ways.iter().find(|w| w.piece == p.id);
+                let left = script(|s| s.here.iter().any(|h| h.1 == 2 && !h.2 && h.0 < newest));
+                if after.is_none() && left {
+                    without += 1;
+                    red.ask(
+                        shown.is_none() && !is_running(&p.mind),
+                        format!("{who}: {:?} with word to {newest}, {shown:?}", p.mind),
+                    );
+                }
+                if let (Some(shown), Some(line)) = (shown, line) {
+                    with_line += 1;
+                    let off = shown.points[1].distance(line.points[1]);
+                    red.ask(
+                        off < 0.02,
+                        format!("{who}: the line ends {off:.2} m from where the host has it"),
+                    );
+                }
+            }
+            let left = script(|s| s.here.iter().find(|h| h.1 == 2 && !h.2).map(|h| h.0))
+                .expect("somebody left");
+            let then = LINES.with_borrow(|all| all[&(left + 1)].0);
+            println!("{who}: began {}, left {left}, then after {then:?}; {with_line} pictures with a line, {without} without one after it", BEGAN.get());
+            red.ask(
+                then == next,
+                format!("{who}: after {then:?} and not {next:?}"),
+            );
+            red.ask(
+                with_line > 10 && without > 60,
+                format!("{who}: {with_line} and {without} pictures"),
+            );
+        }
+    }
     red.tell();
 }

@@ -2,6 +2,7 @@
 //! link or bad manners cost the others nothing.
 
 use crate::channel::Channel;
+use crate::eyes::Eyes;
 use crate::host::snapshot_every;
 use crate::inputs::InputQueue;
 use crate::late::Late;
@@ -73,6 +74,7 @@ pub struct Remote {
     pub catching_up: Option<u32>,
     pub inputs: InputQueue,
     pub late: Late,
+    pub eyes: Eyes,
     /// Score of each snapshot sent, until one is confirmed.
     pub scores: VecDeque<(u32, Score)>,
     /// The last score it is known to have seen.
@@ -121,6 +123,7 @@ impl Remote {
             catching_up: None,
             inputs: InputQueue::new(),
             late: Late::default(),
+            eyes: Eyes::default(),
             scores: VecDeque::new(),
             agreed: Score::default(),
             snapshot_every: snapshot_every(carrier, None, 0),

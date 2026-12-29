@@ -61,6 +61,14 @@ fn life(shape: Shape, kind: ZombieKind) -> Vec<Beat> {
             beat(1.2, 5.0, |t| Mind::Strike { attack: AttackKind::Ram, t, total: 1.2 }),
             beat(1.5, 0.0, |t| Mind::Recover { t, total: 1.5 }),
         ],
+        (Shape::Whole | Shape::Upper, ZombieKind::Lobber) => vec![
+            beat(0.8, 0.0, |t| Mind::WindUp { attack: AttackKind::Swat, t, total: 0.8 }),
+            beat(0.2, 0.0, |t| Mind::Strike { attack: AttackKind::Swat, t, total: 0.2 }),
+            beat(0.9, 0.0, |t| Mind::Recover { t, total: 0.9 }),
+            beat(1.2, 0.0, |t| Mind::WindUp { attack: AttackKind::Throw, t, total: 1.2 }),
+            beat(0.2, 0.0, |t| Mind::Strike { attack: AttackKind::Throw, t, total: 0.2 }),
+            beat(0.9, 0.0, |t| Mind::Recover { t, total: 0.9 }),
+        ],
         (Shape::Legs, _) => vec![
             beat(0.6, 0.0, |t| Mind::WindUp { attack: AttackKind::Kick, t, total: 0.6 }),
             beat(0.2, 0.0, |t| Mind::Strike { attack: AttackKind::Kick, t, total: 0.2 }),

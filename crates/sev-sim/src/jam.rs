@@ -83,7 +83,7 @@ impl Sim {
         let p = &self.world.pieces[i];
         // A clumsy leg that has fallen over on its way gets up and goes on.
         let fallen = self.extra[i].aside.is_some() && matches!(p.mind, Mind::Tripped { .. });
-        let free = p.shape != Shape::Whole && p.mind == Mind::Roam && self.at_leisure(i);
+        let free = p.shape != Shape::Whole && p.mind == Mind::Roam && self.at_leisure(i) && self.lobs.of(p.id).is_none();
         (free || fallen) && self.danger(p.pos) > REUNITE_SCARE
     }
 

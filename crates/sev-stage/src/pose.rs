@@ -81,10 +81,21 @@ pub struct Ctx<'a> {
     pub climb: f32,
     /// A hugger with somebody in its arms.
     pub carrying: bool,
+    /// A Lobber with something in its hand.
+    pub load: Option<Load>,
     /// Nodded off in the steam.
     pub dozing: bool,
     /// How far through waking with a start, 0 when not.
     pub stir: f32,
+}
+
+/// What a Lobber has picked up, or is picking up.
+#[derive(Clone, Copy, Debug)]
+pub struct Load {
+    /// How far it has got with picking it up, 0 to 1.
+    pub up: f32,
+    /// Where that lay, in the frame of whoever picks it up.
+    pub lay: Vec3,
 }
 
 impl Ctx<'_> {

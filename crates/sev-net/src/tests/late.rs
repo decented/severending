@@ -63,7 +63,7 @@ fn kind_and_wind(b: &Begun) -> (Kind, i32) {
 }
 
 /// How many ticks each attack winds up while nobody is late: by the rules alone.
-fn winds() -> BTreeMap<String, i32> {
+pub fn winds() -> BTreeMap<String, i32> {
     let mut winds = BTreeMap::new();
     for seed in 0..12 {
         let mut sim = Sim::new(RunConfig {

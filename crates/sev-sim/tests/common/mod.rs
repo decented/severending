@@ -112,8 +112,11 @@ pub fn check_world(s: &Sim) {
         let afloat = p.shape != Shape::Whole
             && (p.y > 0.0 || matches!(p.mind, Mind::Tumble { .. } | Mind::Away { .. }))
             && arena.pools.iter().any(|o| p.pos.distance(p.pos.clamp(o.min, o.max)) < r);
+        // What a Lobber has thrown is above all of that.
         assert!(
-            afloat && !matches!(p.mind, Mind::Held { .. }) || sev_sim::geom::is_free(arena, p.pos, r - 0.02),
+            matches!(p.mind, Mind::Thrown { .. })
+                || afloat && !matches!(p.mind, Mind::Held { .. })
+                || sev_sim::geom::is_free(arena, p.pos, r - 0.02),
             "{:?} at {} tick {}",
             p.shape,
             p.pos,

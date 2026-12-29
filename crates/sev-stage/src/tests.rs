@@ -10,8 +10,10 @@ use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 
 mod bumps;
+mod ending;
 mod halves;
 mod home;
+mod lobbing;
 mod newcomers;
 mod ramming;
 mod signs;

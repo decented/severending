@@ -58,7 +58,7 @@ fn piece(id: u32, kind: ZombieKind, x: f32, z: f32, yaw: f32) -> Piece {
     }
 }
 
-pub const SCREENS: [&str; 63] = [
+pub const SCREENS: [&str; 64] = [
     "tryout",
     "tryout-hud",
     "tryout-legs",
@@ -97,6 +97,7 @@ pub const SCREENS: [&str; 63] = [
     "night-hud",
     "night-ram",
     "night-slam",
+    "night-lob",
     "night-last",
     "act-line",
     "night-results",
@@ -124,6 +125,27 @@ pub const SCREENS: [&str; 63] = [
     "settings",
 ];
 
+/// Lays the line of every Rammer that is about to run, as the rules do in every tick.
+pub fn lay_lines(world: &mut World) {
+    world.ways.clear();
+    for p in &world.pieces {
+        let (Mind::WindUp { t, total, .. }, Some(ram)) = (p.mind, ram_of(p, world.ground())) else {
+            continue;
+        };
+        let along = ram.path.points();
+        let mut points = [Vec2::ZERO; WAY_POINTS];
+        points[..along.len()].copy_from_slice(along);
+        world.ways.push(Way {
+            piece: p.id,
+            points,
+            count: along.len() as u8,
+            half: ram.half_width,
+            from: world.tick + ((total - t) / DT) as u32,
+            ticks: (ram.path.length() / tune::RAM_SPEED / DT) as u16,
+        });
+    }
+}
+
 /// The session behind a screenshot screen, if it needs one.
 pub fn view(screen: &str) -> Option<View> {
     // The same results, the question being asked over them.
@@ -142,8 +164,8 @@ pub fn view(screen: &str) -> Option<View> {
         "room-removed" => Phase::Closed(sev_net::Closed::Removed),
         "connecting" | "connecting-long" | "connecting-playing" => Phase::Connecting,
         "countdown" | "night-countdown" => Phase::Countdown(2.4),
-        "hud" | "night-hud" | "night-ram" | "night-slam" | "night-last" | "night-down"
-        | "act-line" => Phase::Playing,
+        "hud" | "night-hud" | "night-ram" | "night-slam" | "night-lob" | "night-last"
+        | "night-down" | "act-line" => Phase::Playing,
         "pause" => Phase::Paused { by: 0 },
         "results" | "results-new" | "night-results" | "night-results-one" | "night-lost" => {
             Phase::Results
@@ -254,6 +276,30 @@ pub fn view(screen: &str) -> Option<View> {
                 (AttackKind::Ram, 1.0, tune::RAM.wind)
             };
             p.mind = Mind::WindUp { attack, t, total };
+            lay_lines(&mut world);
+        }
+        // An arm in its hand, right back, and the circle where your samurai stands. Set by hand.
+        "night-lob" => {
+            world.score.ticks = 100 * TICK_HZ;
+            world.pieces[0] = piece(1, ZombieKind::Lobber, 3.4, -1.6, -0.92);
+            let (t, total) = (0.9, tune::THROW.wind);
+            world.pieces[0].mind = Mind::WindUp {
+                attack: AttackKind::Throw,
+                t,
+                total,
+            };
+            let mut load = piece(5, ZombieKind::Shuffler, 3.0, -1.3, -0.92);
+            load.parts = Parts::ARM_L.with(Parts::PALM_L).with(Parts::FINGERS_L);
+            (load.shape, load.y) = (Shape::Arm, tune::HOLD_HEIGHT);
+            load.mind = Mind::Held { by: 1 };
+            world.pieces.push(load);
+            let left = (total - t + tune::THROW_AIR) * TICK_HZ as f32;
+            world.circles.push(sev_sim::Circle {
+                piece: 5,
+                at: world.players[0].pos,
+                radius: tune::THROW_RADIUS,
+                lands: world.tick + left as u32,
+            });
         }
         // You are the one who is down, the partner dead ahead and out of the picture.
         "night-down" => {

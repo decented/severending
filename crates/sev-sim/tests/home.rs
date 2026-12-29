@@ -1270,16 +1270,22 @@ fn whole_runs_of_it() {
             let on = going(&s);
             let tick = s.world().tick;
             touched.extend(on.iter().map(|o| (o.0, tick)));
+            // What a Lobber lets go of has lain there since then.
+            touched.extend(s.loads().map(|l| (l.1, tick)));
             for e in s.events() {
                 match *e {
                     Event::Cut { kept, loose, .. } => touched.extend([(kept, tick), (loose, tick)]),
-                    Event::Bat { piece, .. } | Event::Flung { piece, .. } | Event::Joined { piece } => touched.extend([(piece, tick)]),
+                    Event::Bat { piece, .. } | Event::Flung { piece, .. } | Event::Joined { piece } | Event::CameDown { piece, .. } => {
+                        touched.extend([(piece, tick)])
+                    }
                     _ => {}
                 }
             }
             let excused = |p: &Piece| {
                 matches!(p.shape, Shape::Leg)
-                    || matches!(p.mind, Mind::WindUp { .. } | Mind::Strike { .. })
+                    // What a Lobber is after does not crumble.
+                    || s.loads().any(|l| l.1 == p.id)
+                    || matches!(p.mind, Mind::WindUp { .. } | Mind::Strike { .. } | Mind::Held { .. } | Mind::Thrown { .. })
                     || touched.get(&p.id).is_some_and(|t| tick - t <= 121)
             };
             let lie = s.world().pieces.iter().filter(|p| is_small(p));

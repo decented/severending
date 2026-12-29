@@ -16,7 +16,7 @@ use crate::wire::{
 use glam::Vec2;
 use sev_sim::cut::shape_of;
 use sev_sim::{
-    Action, AttackKind, Circle, Event, Mind, Piece, RunConfig, Samurai, Stance, Way, World,
+    Action, AttackKind, Circle, Event, Mind, Parts, Piece, RunConfig, Samurai, Stance, Way, World,
 };
 
 /// Whoever draws or plays it counts on all of this.
@@ -32,7 +32,8 @@ pub fn piece_is_sane(p: &Piece) -> bool {
         | Mind::WindUp { t, total, .. }
         | Mind::Strike { t, total, .. }
         | Mind::Recover { t, total }
-        | Mind::Away { t, total } => total > 0.0 && total <= 60.0 && (0.0..=total).contains(&t),
+        | Mind::Away { t, total }
+        | Mind::Thrown { t, total } => total > 0.0 && total <= 60.0 && (0.0..=total).contains(&t),
     };
     numbers.into_iter().all(near)
         && turns.into_iter().all(|v| v.abs() < 3.2)
@@ -268,6 +269,144 @@ fn two_million_bad_messages() {
     assert!(noise > 100 && altered > 100_000 && shown > 500);
 }
 
+/// Throws that make no sense, from a host that makes them up: held by nobody, by itself or by another part, in the air for no time at all or for ever, from
+/// and to places that are none, coming down long ago or as late as can be told, more of them than the rules allow, each word unlike the last. What is no
+/// number and what takes no time does not even get through, as nobody can write it down. Whoever looks on sees nothing but arms that fly oddly, inside
+/// the place that can be told of, each comes down once at the most, and some seconds after the last word it is all over.
+#[test]
+fn throws_that_make_no_sense() {
+    const ODD: [f32; 12] = [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        1e30,
+        -1e30,
+        64.0,
+        -64.0,
+        0.0,
+        -0.0,
+        1e-30,
+        0.9,
+        9.0,
+    ];
+    let arm = Parts::ARM_L.with(Parts::PALM_L).with(Parts::FINGERS_L);
+    let mut dice = Dice(27);
+    let odd = |dice: &mut Dice| ODD[dice.below(ODD.len())];
+    let mut seen = [0u32; 3];
+    let mut furthest = (0.0f32, String::new());
+    // What is shown that nobody who draws it counts on: with the own clock behind the newest word, and with it ahead.
+    let mut odd_ones = [0u32; 2];
+    for game in 0..400u32 {
+        let mut world = busy_world(1);
+        let mut some = world.pieces[0].clone();
+        (some.parts, some.shape, some.legs) = (arm, shape_of(arm), some.kind);
+        world.pieces = (0..14)
+            .map(|n| Piece {
+                id: 10 + n,
+                origin: 10 + n,
+                ..some.clone()
+            })
+            .collect();
+        (world.ways, world.places) = Default::default();
+        world.tick = [3, 700, 60_000, u32::MAX - 9000][game as usize % 4];
+        let (mut replica, mut view, mut now) = (Replica::new(), busy_world(0), 0.0f64);
+        let mut own = world.tick as f64;
+        let mut told: Vec<(u32, u32)> = Vec::new();
+        let mut downs = 0;
+        for word in 0..40 {
+            world.tick += 1 + dice.below(12) as u32;
+            world.circles.clear();
+            for p in &mut world.pieces {
+                if dice.below(3) == 0 {
+                    p.mind = match dice.below(4) {
+                        0 => Mind::Held {
+                            by: [p.id, 11, 99, 0, u32::MAX][dice.below(5)],
+                        },
+                        1 => Mind::Roam,
+                        _ => Mind::Thrown {
+                            t: odd(&mut dice),
+                            total: odd(&mut dice),
+                        },
+                    };
+                }
+                if dice.below(3) == 0 {
+                    p.pos = Vec2::new(odd(&mut dice), odd(&mut dice));
+                    p.vel = Vec2::new(odd(&mut dice), odd(&mut dice));
+                    (p.y, p.vy) = (odd(&mut dice), odd(&mut dice));
+                }
+                if dice.below(3) == 0 {
+                    let off = [-2000, -60, -1, 0, 1, 2, 42, 114, 1023, i32::MAX][dice.below(10)];
+                    let lands = world.tick.saturating_add_signed(off);
+                    world.circles.push(Circle {
+                        piece: p.id,
+                        at: Vec2::new(odd(&mut dice), odd(&mut dice)),
+                        radius: odd(&mut dice),
+                        lands,
+                    });
+                }
+            }
+            let mut shelf = Shelf::default();
+            shelf.put(&world, 1);
+            for bytes in encode_since(&shelf, &world, None, InputReport::default(), PART) {
+                let part = swallow(&bytes, &shelf).expect("a real host can say it");
+                told.extend(part.circles().map(|c| (c.piece, c.lands)));
+                replica.insert(now, part, word == 0, true);
+            }
+            // The own clock runs, and is put right by a lot now and then.
+            if dice.below(4) == 0 {
+                own = world.tick as f64 + dice.below(80) as f64 - 40.0;
+            }
+            // After the last word nothing more comes. The latest that can be told is 1,023 ticks off.
+            let frames = if word == 39 { 1200 } else { dice.below(14) };
+            for frame in 0..frames {
+                (now, own) = (now + 1.0 / 60.0, own + 1.0);
+                replica.advance(1.0 / 60.0, now, 2, true);
+                replica.own = (word == 39 || dice.below(50) > 0).then_some(own);
+                replica.show(&mut view);
+                for p in &view.pieces {
+                    let far = p.pos.abs().max_element().max(p.y.abs());
+                    if !piece_is_sane(p) {
+                        odd_ones[(own >= world.tick as f64) as usize] += 1;
+                    }
+                    if far.is_nan() || far > furthest.0 {
+                        furthest = (
+                            far,
+                            format!(
+                                "game {game}, word {word} of {}, own {own}, {p:?}",
+                                world.tick
+                            ),
+                        );
+                    }
+                }
+                assert!(view.pieces.len() <= 14 && view.circles.len() <= 14);
+                assert!(view.circles.iter().all(circle_is_sane));
+                let mut events = Vec::new();
+                replica.take_events(&mut events);
+                assert!(events.iter().all(event_is_sane), "{events:?}");
+                downs += events
+                    .iter()
+                    .filter(|e| matches!(e, Event::CameDown { .. }))
+                    .count();
+                seen[0] += 1;
+                seen[1] += view.circles.len() as u32;
+                if word == 39 && frame > 1100 {
+                    assert!(events.is_empty() && view.circles.is_empty(), "it goes on");
+                }
+            }
+        }
+        told.sort_unstable();
+        told.dedup();
+        assert!(downs <= told.len(), "{downs} came down of {}", told.len());
+        seen[2] += downs as u32;
+    }
+    println!(
+        "{} pictures, {} circles in them, {} came down; not sane {odd_ones:?}; the furthest off: {furthest:?}",
+        seen[0], seen[1], seen[2]
+    );
+    assert!(seen[1] > 1000 && seen[2] > 100);
+    assert_eq!(odd_ones, [0, 0], "not sane");
+}
+
 /// Every number that stands for nothing refuses the message it is in.
 #[test]
 fn unknown_numbers_are_refused() {
@@ -306,9 +445,9 @@ fn unknown_numbers_are_refused() {
     assert_eq!(as_it_is.records, read(&part, &shelf).unwrap().records);
     for attack in 0..32 {
         let read = with(state_at + 5, 5, attack);
-        assert_eq!(read.is_some(), attack < 17, "attack {attack}");
+        assert_eq!(read.is_some(), attack < 18, "attack {attack}");
     }
-    assert!((11..32).all(|state| with(state_at, 5, state).is_none()));
+    assert!((12..32).all(|state| with(state_at, 5, state).is_none()));
     assert!(with(parts_at, 7, 0).is_none(), "a piece of nothing");
 }
 

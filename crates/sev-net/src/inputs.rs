@@ -25,10 +25,17 @@ pub struct InputQueue {
     newest: u32,
     /// Each with the newest snapshot that its phone had confirmed by then.
     mvs: BTreeMap<u32, (Vec2, Option<u32>)>,
+    /// The same, but only what its phone is sure to have had by then: an input that comes again beside a newer one was made before that one's snapshot
+    /// may have been there.
+    sure: BTreeMap<u32, Option<u32>>,
+    /// The newest snapshot confirmed when the last packet came.
+    before: Option<u32>,
     /// The newest snapshot confirmed so far, for the inputs that come next.
     pub confirmed: Option<u32>,
     /// The newest snapshot that its phone had when it made the input used last.
     pub seen: Option<u32>,
+    /// The newest one that it is sure to have had.
+    pub sure_seen: Option<u32>,
     actions: VecDeque<NumberedAction>,
     last_mv: Vec2,
     missing: u32,
@@ -43,8 +50,11 @@ impl InputQueue {
             next: None,
             newest: 0,
             mvs: BTreeMap::new(),
+            sure: BTreeMap::new(),
+            before: None,
             confirmed: None,
             seen: None,
+            sure_seen: None,
             actions: VecDeque::new(),
             last_mv: Vec2::ZERO,
             missing: 0,
@@ -89,10 +99,16 @@ impl InputQueue {
             if seq >= next {
                 let seen = self.confirmed;
                 self.mvs.entry(seq).or_insert((unpack_mv(*mv), seen));
+                let sure = if back == 0 { seen } else { self.before };
+                self.sure.entry(seq).or_insert(sure);
             }
         }
+        self.before = self.confirmed;
         while self.mvs.len() > 64 {
             self.mvs.pop_first();
+        }
+        while self.sure.len() > 64 {
+            self.sure.pop_first();
         }
         for action in &inputs.actions {
             // Repeated until confirmed, always oldest first: anything up to `last_action` has been here before.
@@ -123,6 +139,9 @@ impl InputQueue {
         }
         while self.mvs.first_key_value().is_some_and(|(s, _)| *s < seq) {
             self.mvs.pop_first();
+        }
+        while let Some(sure) = self.sure.first_entry().filter(|e| *e.key() <= seq) {
+            self.sure_seen = self.sure_seen.max(sure.remove());
         }
         if self.margins.len() >= REPORT_OVER {
             self.margins.pop_front();

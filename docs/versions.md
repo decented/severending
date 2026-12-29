@@ -11,9 +11,14 @@ Devices with different versions of the messages cannot play together. A build th
 | 0.1.0 | 887b77a | normal | 5 | 26 December 2026 | The first game, repaired |
 | 0.2.0 | 51faa5a | normal | 9 | 26 December 2026 | Drawing of arms, legs and swords put right; hits, cuts and pauses reach the partner in time; a phone that was lost gets back in |
 | 0.3.0 | a517d2e | normal | 10 | 28 December 2026 | Samurai and zombies have bodies that push against each other; the Rammer comes; warnings are not drowned; the own samurai of whoever joined slides instead of jumping |
+| 0.3.0 | 95993e1 | normal | 10 | 28 December 2026 | The same version once more, signed with the release key: the first on GitHub and Zapstore |
 
 The first three were given the same number. That does not happen again.
 
 0.2.1 is kept free for the way back from 0.2.0: 887b77a once more, under a number that Android takes over 0.2.0. It is on no device.
 
+Everything before that last row was signed with a debug key. Android takes no update from one key to the other: those copies have to be uninstalled first.
+
 0.3.1 is kept free for the way back from 0.3.0: 51faa5a once more, under a number that Android takes over 0.3.0. After it, or beside it, the next new version is 0.3.2 or higher.
+
+0.4.0 gets its row when it is released. Until then a copy of 9d71a14 with that number, signed with the debug key, is on two test phones. Messages: 11. New in it: the Lobber, which picks up arms and hands and throws them at a circle on the floor.

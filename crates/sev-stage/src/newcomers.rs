@@ -4,7 +4,7 @@
 use crate::math::*;
 use crate::pose::*;
 use crate::rig::J;
-use crate::zombie::{foot, hands_on_knees, prone, stand, walking_feet};
+use crate::zombie::{foot, hand_on_floor, hands_on_knees, prone, stand, walking_feet};
 use glam::Vec3;
 use sev_sim::{tune, Parts, Shape};
 use std::f32::consts::{PI, TAU};
@@ -241,6 +241,194 @@ pub fn load_pitch(c: &Ctx, p: &mut Pose, u: f32) {
     hand(p, 1 - hit, 0.3, 0.7 * back);
     p.stiff = 2.2;
     face(p, c, 0.15 + 0.55 * back, [-0.1, 0.35]);
+}
+
+/// Lower and forward by so much, with its feet where they are.
+fn squat(c: &Ctx, p: &mut Pose, by: Vec3) {
+    let hips = p.rot * p.get(J::Pelvis);
+    let feet = [LEFT, RIGHT].map(|side| {
+        let [thigh, shin, foot] = leg_joints(side);
+        let first = hips * p.get(thigh);
+        let second = first * p.get(shin);
+        let ankle = c.rig.leg[side].end(p.pos + hips * c.rig.at(thigh), &Bent { first, second });
+        (ankle, first * Vec3::X, second * p.get(foot))
+    });
+    p.pos += by;
+    for side in [LEFT, RIGHT] {
+        let [thigh, shin, foot] = leg_joints(side);
+        let (ankle, hinge, sole) = feet[side];
+        let bent = c.rig.leg[side].bend(p.pos + hips * c.rig.at(thigh), ankle, hinge);
+        p.set(thigh, hips.conjugate() * bent.first);
+        p.set(shin, bent.first.conjugate() * bent.second);
+        p.set(foot, bent.second.conjugate() * sole);
+    }
+}
+
+/// Over whatever else it does: down to what lies there, up again with it, and then along with it, held up before its shoulder for everybody to see.
+pub fn carry(c: &Ctx, p: &mut Pose, load: Load) {
+    let hit = c.fighting_side();
+    let s = out(hit);
+    let [upper, fore, palm, fingers] = arm_joints(hit);
+    let whole = c.shape == Shape::Whole;
+    let down = ramp(0.0, 0.24, load.up) * (1.0 - ramp(if whole { 0.56 } else { 0.46 }, 1.0, load.up));
+    let aside = load.lay.x.atan2(load.lay.z.max(0.05)).clamp(-1.4, 1.4) * down;
+    if whole {
+        p.rot = ry(aside * 0.35) * p.rot;
+        squat(c, p, ry(aside) * v3(0.0, -0.42 * down, 0.08 * down));
+        p.set(J::Torso, ry(aside * 0.60) * rx(1.30 * down) * p.get(J::Torso));
+        p.set(J::Head, rx(-0.30 * down) * p.get(J::Head));
+    } else {
+        p.rot = ry(aside * 0.8) * rx(0.20 * down) * p.rot;
+    }
+    let sway = 0.10 * (c.walk * TAU + hit as f32 * PI + PI).cos() * span(0.1, 1.2, c.speed) + 0.04 * c.s(1.2, 0.5);
+    if whole {
+        arm(p, hit, 1.15 + sway, 0.50, 0.10, 1.10);
+    } else {
+        // Clear of the floor and of the arm that pulls.
+        arm(p, hit, 2.25 + sway, 0.55, 0.10, 0.75);
+    }
+    hand(p, hit, 0.0, 1.1);
+    if down > 0.0 {
+        // The hand goes there and back in a straight line, whatever the elbow has to do for that.
+        let along = [upper, fore, palm].map(|j| p.get(j));
+        let first = p.rot * p.get(J::Torso) * p.get(upper);
+        let up_there = c.rig.arm[hit].end(p.pos + p.rot * p.get(J::Torso) * c.rig.at(upper), &Bent { first, second: first * p.get(fore) });
+        let there = load.lay + v3(0.0, 0.14, -0.04);
+        // Up first and then round: what it holds hangs down from it.
+        let over = Vec3::Y * (if whole { 0.10 } else { 0.45 } * (down * PI).sin() * ramp(0.45, 0.55, load.up));
+        reach(c.rig, p, hit, up_there.lerp(there, down) + over, v3(s, 0.5, -0.4));
+        lay_hand(p, hit, v3(0.0, -1.0, 0.25), v3(-s, 0.0, 0.1));
+        for (j, q) in [upper, fore, palm].into_iter().zip(along) {
+            p.set(j, q.slerp(p.get(j), ramp(0.0, 0.9, down)));
+        }
+        p.set(fingers, rz(-s * lerp(1.1, lerp(0.1, 1.1, ramp(0.30, 0.45, load.up)), down)));
+    }
+    let going_down = ramp(0.0, 0.1, load.up) * (1.0 - ramp(0.5, 0.7, load.up));
+    // A torso swings what it has round from its side, half its own length long: not in a jerk.
+    let calm = if whole { 1.0 } else { lerp(0.72, 1.0, (going_down + ramp(0.95, 1.0, load.up)).min(1.0)) };
+    p.stiff = p.stiff.max(1.0) * calm + 2.0 * going_down;
+}
+
+/// The moment it lets go: the long arm straight out in front, where what it throws sets off.
+fn at_release(c: &Ctx, p: &mut Pose) {
+    let hit = c.fighting_side();
+    let s = out(hit);
+    let wrist = if c.shape == Shape::Whole {
+        stand(p, c, 0.10, v3(0.0, 0.0, 0.10));
+        p.set(J::Pelvis, ry(-s * 0.25));
+        legs(c.rig, p, stride_out(hit, 0.0), 0.2);
+        p.set(J::Torso, ry(-s * 0.30) * rx(0.26));
+        v3(s * 0.10, 1.10, 0.62)
+    } else {
+        prone(c, p, 0.42);
+        p.rot = ry(-s * 0.25) * p.rot;
+        prop(c, p, hit);
+        v3(s * 0.10, 0.92, 0.55)
+    };
+    reach(c.rig, p, hit, wrist, v3(s, -0.4, -0.2));
+    lay_hand(p, hit, v3(0.0, 0.35, 1.0), v3(0.0, -1.0, 0.35));
+    let [.., fingers] = arm_joints(hit);
+    p.set(fingers, rz(-s * 0.9));
+    if c.shape == Shape::Whole {
+        arm(p, 1 - hit, -0.5, 0.7, 0.0, 0.5);
+        hand(p, 1 - hit, 0.3, 0.2);
+    }
+    track(p, c, rx(-0.10), 0.8);
+    face(p, c, 0.8, [-0.2, 0.0]);
+}
+
+/// Onto the front foot, the one behind up on its toes by so much.
+fn stride_out(hit: usize, heel: f32) -> [Foot; 2] {
+    [LEFT, RIGHT].map(|side| {
+        if side == hit {
+            foot(v3(out(side) * 0.15, 0.0, -0.24), 0.30 + 0.5 * heel, out(side) * 0.5)
+        } else {
+            foot(v3(out(side) * 0.14, 0.0, 0.28), 0.0, out(side) * 0.1)
+        }
+    })
+}
+
+/// A torso on the arm it does not throw with, if it has that.
+fn prop(c: &Ctx, p: &mut Pose, hit: usize) {
+    if c.parts.has(if hit == LEFT { Parts::ARM_R } else { Parts::ARM_L }) {
+        hand_on_floor(c, p, 1 - hit, v3(-out(hit) * 0.36, 0.0, 0.14));
+    }
+}
+
+/// With what it holds right back behind it, as for its swat; then the long arm comes over the top, and is out in front as the wind-up ends, though the
+/// arms are three pictures behind what they are asked for.
+pub fn load_throw(c: &Ctx, p: &mut Pose, u: f32) {
+    let hit = c.fighting_side();
+    let s = out(hit);
+    if c.shape == Shape::Whole {
+        load_pitch(c, p, u.min(0.86));
+    } else {
+        let back = ramp(0.0, 0.5, u);
+        let shiver = (c.clock * 55.0).sin() * 0.03 * ramp(0.5, 0.75, u);
+        prone(c, p, lerp(0.9, -0.05, back));
+        p.rot = ry(s * (0.75 * back + shiver)) * p.rot * rz(s * 0.10 * back);
+        prop(c, p, hit);
+        arm(p, hit, lerp(2.25, 0.9, back), lerp(0.55, 1.7, back), 0.25 * back, lerp(0.75, 0.15, back));
+        hand(p, hit, 0.7 * back, 0.0);
+        track(p, c, rx(-0.05), 1.0);
+        face(p, c, 0.2 + 0.6 * back, [-0.2, 0.1]);
+    }
+    let [.., fingers] = arm_joints(hit);
+    p.set(fingers, rz(-s * 1.1));
+    let over = ramp(0.78, 0.88, u);
+    let out_front = span(0.86, 0.96, u);
+    if over > 0.0 {
+        let mut release = Pose::default();
+        at_release(c, &mut release);
+        let mut top = release.clone();
+        arm(&mut top, hit, 2.75, 0.25, 0.0, 0.35);
+        hand(&mut top, hit, 0.5, 1.1);
+        p.towards(&top, over);
+        p.towards(&release, out_front);
+    }
+    p.stiff = lerp(2.2, 5.0, over);
+}
+
+/// The arm goes on down across its body and takes the rest of it along.
+fn carried_over(c: &Ctx, p: &mut Pose) {
+    let hit = c.fighting_side();
+    let s = out(hit);
+    if c.shape == Shape::Whole {
+        stand(p, c, 0.15, v3(-s * 0.03, 0.0, 0.16));
+        p.set(J::Pelvis, ry(-s * 0.45));
+        legs(c.rig, p, stride_out(hit, 1.0), 0.2);
+        p.set(J::Torso, ry(-s * 0.55) * rx(0.70) * rz(-s * 0.12));
+    } else {
+        prone(c, p, 0.80);
+        p.rot = ry(-s * 0.60) * p.rot;
+        prop(c, p, hit);
+    }
+    track(p, c, rx(-0.20), 0.9);
+    arm(p, hit, 1.05, -0.25, -0.75, 0.25);
+    hand(p, hit, 0.6, 0.1);
+    if c.shape == Shape::Whole {
+        arm(p, 1 - hit, -0.7, 0.6, 0.0, 0.4);
+        hand(p, 1 - hit, 0.3, 0.2);
+    }
+    face(p, c, 0.6, [-0.1, 0.2]);
+}
+
+/// Lets go and follows through.
+pub fn let_go(c: &Ctx, p: &mut Pose, u: f32) {
+    at_release(c, p);
+    let mut on = Pose::default();
+    carried_over(c, &mut on);
+    p.towards(&on, ease_out(u));
+    p.stiff = 4.0;
+}
+
+/// Hangs there for a moment, watching where that goes, and comes up again.
+pub fn thrown(c: &Ctx, p: &mut Pose, u: f32, rest: impl Fn(&Ctx, &mut Pose)) {
+    rest(c, p);
+    let mut on = Pose::default();
+    carried_over(c, &mut on);
+    p.towards(&on, 1.0 - ramp(0.20, 0.80, u));
+    p.stiff = 1.2;
 }
 
 // The Stitcher.

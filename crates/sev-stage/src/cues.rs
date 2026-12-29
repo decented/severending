@@ -78,10 +78,14 @@ pub struct Cues {
     patter: Option<(Vec3, f32)>,
     /// Who winds up a run, and how much of it has been told.
     runs: Vec<Told>,
+    /// And who a throw.
+    throws: Vec<Told>,
+    /// The game has ended: nothing is warned of any more, not even what was still to come. What is heard already dies away by itself.
+    pub over: bool,
     n: u32,
 }
 
-/// How much of a wind-up to a run has been told.
+/// How much of a wind-up to a run or a throw has been told.
 struct Told {
     piece: PieceId,
     /// How many of its stamps are behind it, and whether it has called.
@@ -90,6 +94,18 @@ struct Told {
     /// How far on it was in the last picture, in seconds, and the tick of that.
     t: f32,
     tick: u32,
+}
+
+/// What has been told of this one's wind-up, which is `t` seconds in. Another one than in the last picture begins from nothing: see `runs`.
+fn told_of(all: &mut Vec<Told>, piece: PieceId, t: f32, tick: u32) -> &mut Told {
+    let gone = |r: &Told| tick.saturating_sub(r.tick) as f32;
+    let again = |r: &Told| t < r.t - 0.5 * DT && t / DT <= gone(r) + WORD;
+    all.retain(|r| r.piece != piece || !again(r));
+    let known = all.iter().position(|r| r.piece == piece).unwrap_or_else(|| {
+        all.push(Told { piece, stamps: 0, called: false, t, tick });
+        all.len() - 1
+    });
+    &mut all[known]
 }
 
 /// Ticks by which a wind-up may be further on than it can be by the last picture and still be a new one: there is not word of everybody in every tick.
@@ -101,6 +117,9 @@ const STAMPS: [(f32, f32); 3] = [(0.0, 1.20), (0.30, 1.23), (0.60, 1.26)];
 const CALL: f32 = 1.7;
 /// And how high: between the drummer's and that of a slam, by which the mixer tells whose it is.
 const CALL_AT: f32 = 1.12;
+
+/// A Lobber's call as it winds up: something wound tight, and tighter. Nobody else is heard to do that. Seconds into the wind-up, gain, pitch.
+pub const WINDS: [(f32, f32, f32); 2] = [(0.0, 1.5, 0.92), (0.42, 1.6, 1.22)];
 
 /// Four quick soft steps, each fainter and higher than the one before: seconds after setting out, gain, pitch.
 const PATTER: [(f32, f32, f32); 4] = [(0.0, 0.24, 1.50), (0.07, 0.20, 1.62), (0.14, 0.17, 1.74), (0.20, 0.13, 1.86)];
@@ -120,6 +139,8 @@ impl Default for Cues {
             later: Vec::with_capacity(2 * MOST_LATER),
             patter: None,
             runs: Vec::with_capacity(8),
+            throws: Vec::with_capacity(tune::LOBBERS_MOST),
+            over: false,
             n: 0,
         }
     }
@@ -216,6 +237,9 @@ impl Cues {
         // Full at arm's length, gone somewhere past the edge of the picture.
         let near = 1.0 / (1.0 + (far / 9.0).powi(2)) * (1.0 - span(18.0, 30.0, far));
         let gain = gain * near;
+        if self.over && rank != Rank::Usual {
+            return;
+        }
         if gain < 0.02 || (rank == Rank::Usual && self.wait.iter().any(|w| w.0 == sfx)) {
             return;
         }
@@ -254,6 +278,7 @@ impl Cues {
         self.later.clear();
         self.patter = None;
         self.runs.clear();
+        self.throws.clear();
     }
     pub fn feel(&mut self, r: Rumble) {
         self.rumble = self.rumble.max(Some(r));
@@ -326,8 +351,8 @@ impl Cues {
                 self.warn_soon(0.45, Sfx::Squeak, 0.9, at, 1.15, left);
             }
             AttackKind::LegCharge => self.warn(Sfx::Squeak, 0.8, at, 1.2, left),
-            // See `runs`.
-            AttackKind::Ram => {}
+            // See `runs` and `throws`.
+            AttackKind::Ram | AttackKind::Throw => {}
             // A spring being wound: higher every time.
             AttackKind::Hop => {
                 self.warn(Sfx::Squeak, 0.7, at, 0.75, left);
@@ -371,15 +396,8 @@ impl Cues {
         self.runs.retain(|r| world.pieces.iter().any(|p| p.id == r.piece && winds(p)));
         for p in world.pieces.iter().filter(|p| winds(p)) {
             let (Mind::WindUp { t, total, .. }, Some(ram)) = (p.mind, ram_of(p, world.ground())) else { continue };
-            let gone = |r: &Told| world.tick.saturating_sub(r.tick) as f32;
-            let again = |r: &Told| t < r.t - 0.5 * DT && t / DT <= gone(r) + WORD;
-            self.runs.retain(|r| r.piece != p.id || !again(r));
-            let known = self.runs.iter().position(|r| r.piece == p.id).unwrap_or_else(|| {
-                self.runs.push(Told { piece: p.id, stamps: 0, called: false, t, tick: world.tick });
-                self.runs.len() - 1
-            });
             let due = STAMPS.iter().filter(|s| t > s.0 - 0.5 * DT).count();
-            let told = &mut self.runs[known];
+            let told = told_of(&mut self.runs, p.id, t, world.tick);
             let (stamp, call) = (due > told.stamps, ram.stands && !told.called);
             (told.stamps, told.called) = (due.max(told.stamps), told.called || call);
             (told.t, told.tick) = (t, world.tick);
@@ -390,6 +408,37 @@ impl Cues {
                 self.warn(Sfx::Kick, STAMPS[due - 1].1, at, 1.0, total - t);
             }
         }
+    }
+
+    /// Whoever winds up a throw calls as it begins and once more, told like a run. The blow lands when what it throws is down.
+    pub fn throws(&mut self, world: &World) {
+        let winds = |p: &Piece| matches!(p.mind, Mind::WindUp { attack: AttackKind::Throw, .. });
+        self.throws.retain(|r| world.pieces.iter().any(|p| p.id == r.piece && winds(p)));
+        for p in world.pieces.iter().filter(|p| winds(p)) {
+            let Mind::WindUp { t, total, .. } = p.mind else { continue };
+            let due = WINDS.iter().filter(|s| t > s.0 - 0.5 * DT).count();
+            let told = told_of(&mut self.throws, p.id, t, world.tick);
+            let calls = due > told.stamps;
+            (told.stamps, told.t, told.tick) = (due.max(told.stamps), t, world.tick);
+            if calls {
+                let load = world.pieces.iter().find(|q| matches!(q.mind, Mind::Held { by } if by == p.id));
+                let circle = load.and_then(|q| world.circles.iter().find(|c| c.piece == q.id));
+                let left = circle.map_or(total - t + tune::THROW_AIR, |c| c.lands.saturating_sub(world.tick) as f32 * DT);
+                let (_, gain, pitch) = WINDS[due - 1];
+                self.warn(Sfx::Boing, gain, flat(p.pos) + Vec3::Y * 0.8, pitch, left);
+            }
+        }
+    }
+
+    /// Something that is thrown goes through the air: longer and lower than a samurai getting out of the way.
+    pub fn whoosh(&mut self, at: Vec3) {
+        self.play(Sfx::Dodge, 0.9, at, 0.6);
+    }
+
+    /// And is down: a heavy flop, with something hard in it.
+    pub fn comes_down(&mut self, at: Vec3) {
+        self.play(Sfx::Land, 1.0, at, 0.72);
+        self.play(Sfx::Kick, 0.6, at, 0.80);
     }
 
     pub fn strike(&mut self, attack: AttackKind, at: Vec3) {
@@ -408,6 +457,8 @@ impl Cues {
             AttackKind::Swat | AttackKind::ArmSwing => self.play(Sfx::Whiff, 0.9, at, 0.75),
             AttackKind::Headbutt | AttackKind::Trip => self.play(Sfx::Bat, 0.6, at, 0.7),
             AttackKind::Hug => self.play(Sfx::Whiff, 0.9, at, 0.6),
+            // See `whoosh`.
+            AttackKind::Throw => {}
             AttackKind::Thump | AttackKind::Slam => self.play(Sfx::Thump, 0.9, at, 1.0),
         }
     }

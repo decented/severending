@@ -4,6 +4,7 @@
 //! host's world is answered that much later than on the host. The phone is not asked. All that comes from it is which packets it has confirmed, and
 //! by holding those back it gains what anybody on a poor link has: [`LATE_MOST`] and no more.
 
+#[cfg(test)]
 use sev_sim::tune::LATE_MOST;
 
 /// Ticks over which it is evened out.
@@ -20,8 +21,13 @@ pub struct Late {
 }
 
 impl Late {
-    /// The input used for `tick` was made when its phone had the snapshot `seen`. To be called once a tick.
+    #[cfg(test)]
     pub fn next(&mut self, seen: Option<u32>, tick: u32) -> u8 {
+        self.all(seen, tick).min(LATE_MOST)
+    }
+
+    /// The input used for `tick` was made when its phone had the snapshot `seen`. To be called once a tick. The limit is up to the rules.
+    pub fn all(&mut self, seen: Option<u32>, tick: u32) -> u8 {
         let Some(seen) = seen.filter(|s| *s <= tick) else {
             *self = Late::default();
             return 0;
@@ -30,14 +36,14 @@ impl Late {
         let mean = self.mean.map_or(now, |m| m + (now - m) / SMOOTH);
         self.mean = Some(mean);
         if (mean - self.given as f32).abs() > STEADY {
-            self.given = (mean.round() as u8).min(LATE_MOST);
+            self.given = mean.round() as u8;
         }
         self.given
     }
 
     #[cfg(test)]
     pub fn given(&self) -> u8 {
-        self.given
+        self.given.min(LATE_MOST)
     }
 }
 

@@ -7,7 +7,7 @@ use crate::geom::{dir, yaw_of};
 use crate::ram::{ram_of, ram_run};
 use crate::tune::*;
 use crate::types::*;
-use crate::Sim;
+use crate::{Sim, Wound};
 use glam::{vec2, Vec2};
 
 /// The most points a way has. One that would bounce more often than that ends there, and so does the run.
@@ -296,6 +296,10 @@ impl Sim {
         world.circles.clear();
         world.places.clear();
         for (p, extra) in world.pieces.iter().zip(&self.extra) {
+            if let Some((at, lands)) = self.lobs.circle(p.id) {
+                world.circles.push(Circle { piece: p.id, at, radius: THROW_RADIUS, lands });
+                continue;
+            }
             let strikes = match p.mind {
                 Mind::WindUp { t, total, .. } => now + ticks(total - t),
                 Mind::Strike { t, .. } => now - ticks(t),
@@ -315,31 +319,95 @@ impl Sim {
         }
     }
 
-    /// How many ticks longer than usual an attack that has just begun winds up: as many as those it can reach see it late, the latest of them. It can reach
-    /// whom it is meant for, and everybody who is no more than a step from where it will hurt.
-    pub(crate) fn lateness(&self, i: usize) -> u8 {
+    /// How many ticks longer than usual an attack that has just begun winds up, for the latest of those it can reach.
+    pub(crate) fn winds_up_longer(&mut self, i: usize, wind: f32) -> u32 {
         let p = &self.world.pieces[i];
         let Mind::WindUp { attack, .. } = p.mind else { return 0 };
-        if self.late.iter().all(|&late| late == 0) {
+        let short = attack == AttackKind::AnkleGrab || attack == AttackKind::Trip && p.shape == Shape::Sleeve;
+        let mut wound = Wound { at: self.world.tick, wind: ticks(wind), short, ..Wound::default() };
+        self.extra[i].wound = wound;
+        if self.late.iter().chain(&self.all_late).all(|&late| late == 0) && self.sight.iter().all(Option::is_none) {
             return 0;
         }
+        let reached = self.reached(i);
+        let who = (0..MAX_PLAYERS).filter(|k| reached >> k & 1 == 1);
+        let more = match self.pace {
+            Pace::FlatShort(most) if short => who.map(|k| (self.all_late[k] as u32).min(most)).max(),
+            Pace::Flat | Pace::FlatShort(_) => who.map(|k| self.late[k] as u32).max(),
+            Pace::Needed(waits) => {
+                let seen = who.filter_map(|k| Some((k, self.sight[k]?)));
+                seen.map(|(k, sight)| {
+                    wound.unseen |= 1 << k;
+                    wound.missing(sight.late as u32 + (sight.uneven as u32 * waits.spare).div_ceil(10), &waits)
+                })
+                .max()
+            }
+        };
+        wound.more = more.unwrap_or(0);
+        self.extra[i].wound = wound;
+        wound.more
+    }
+
+    /// How long this wind-up is in all, if somebody may still have to see it: they have to see it [`NEED`] ticks before it strikes. It only ever grows, and
+    /// by no more than [`Patience`] allows. Whoever is out of the fight, or out of touch, is not waited for.
+    pub(crate) fn waits_for_sight(&mut self, i: usize) -> Option<f32> {
+        let Pace::Needed(waits) = self.pace else { return None };
+        let mut wound = self.extra[i].wound;
+        if !waits.until_seen || wound.missing(u32::MAX - NEED, &waits) == 0 || self.sight.iter().all(Option::is_none) {
+            return None;
+        }
+        let gone = self.world.tick - wound.at;
+        let near = if waits.comers { self.reached(i) } else { wound.unseen };
+        let mut more = wound.more;
+        for (k, s) in self.world.players.iter().enumerate() {
+            let Some(sight) = self.sight[k].filter(|_| s.connected && !matches!(s.stance, Stance::Down { .. })) else { continue };
+            if sight.seen >= wound.at && wound.saw[k] == 0 {
+                wound.saw[k] = gone;
+            }
+            if near >> k & 1 == 1 {
+                // In the next tick at the soonest.
+                let late = if wound.saw[k] == 0 { gone + 1 } else { wound.saw[k] };
+                more = more.max(wound.missing(late, &waits));
+            }
+        }
+        self.lobs.put_off(self.world.pieces[i].id, more - wound.more);
+        wound.more = more;
+        self.extra[i].wound = wound;
+        Some((wound.wind + more) as f32 * DT)
+    }
+
+    /// A bit per player whom an attack that has just begun can reach: whom it is meant for, and everybody who is no more than a step from where it will
+    /// hurt.
+    fn reached(&self, i: usize) -> u8 {
+        let p = &self.world.pieces[i];
+        let Mind::WindUp { attack, .. } = p.mind else { return 0 };
         let ground = self.world.ground();
         let line = line_of(p, ground);
         let turns = ram_of(p, ground).is_some_and(|r| !r.stands);
+        // What is thrown hurts where it comes down.
+        let from = self.lobs.meant(p.id).unwrap_or(p.pos);
         let far = |at: Vec2| match (&line, crate::attack_shape(attack, p.kind).1) {
             // Where it will point is not known yet.
             (Some(line), _) if turns => p.pos.distance(at) - RAM.travel - line.half,
             (Some(line), _) => line.path.distance(at) - line.half,
             (None, Footprint::Lane { length: reach, .. } | Footprint::Arc { radius: reach, .. } | Footprint::Circle { radius: reach }) => {
-                p.pos.distance(at) - reach
+                from.distance(at) - reach
             }
         };
-        let players = self.world.players.iter().enumerate().zip(&self.late);
-        let in_reach = players.filter(|((k, s), _)| {
+        let players = self.world.players.iter().enumerate();
+        let in_reach = players.filter(|(k, s)| {
             let stands = s.connected && !matches!(s.stance, Stance::Down { .. });
             stands && (*k == p.target as usize || far(s.pos) <= LATE_REACH)
         });
-        in_reach.map(|(_, &late)| late).max().unwrap_or(0)
+        in_reach.fold(0, |all, (k, _)| all | 1 << k)
+    }
+}
+
+impl Wound {
+    /// What it is short of [`NEED`], in ticks, for somebody who sees it `late` ticks late.
+    fn missing(&self, late: u32, patience: &Patience) -> u32 {
+        let most = if self.short { patience.most_short } else { patience.most };
+        (late.min(patience.latest).saturating_add(NEED)).saturating_sub(self.wind).min(most)
     }
 }
 

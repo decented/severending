@@ -117,7 +117,7 @@ pub fn late(game: &mut Game, name: &str) {
     if name == "act-line" {
         game.hud.act = Some((1, true, 0.0));
     }
-    if matches!(name, "night-ram" | "night-slam") {
+    if matches!(name, "night-ram" | "night-slam" | "night-lob") {
         game.tips = Default::default();
     }
     if name == "captions" {

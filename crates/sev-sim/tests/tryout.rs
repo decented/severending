@@ -1088,7 +1088,7 @@ fn getting_up_hangs_on_the_twelve_alone() {
     }
 }
 
-/// One Shuffler, then a Sprinter, then more, gently for two minutes; and about three Shufflers to two Sprinters. The Rammers have their own tests.
+/// One Shuffler, then a Sprinter, then more, gently for two minutes; and about three Shufflers to two Sprinters. The Rammers and Lobbers have their own tests.
 #[test]
 fn who_comes_and_when() {
     let (mut shufflers, mut all, mut early) = (0, 0, 0);
@@ -1116,8 +1116,9 @@ fn who_comes_and_when() {
         assert!(came.windows(2).all(|w| w[1].0 - w[0].0 <= 10.0), "{came:?}");
         early += came.iter().filter(|c| c.0 <= 120.0).count();
         shufflers += came.iter().filter(|c| c.1 == ZombieKind::Shuffler).count();
-        all += came.iter().filter(|c| c.1 != ZombieKind::Rammer).count();
-        assert!(came.iter().all(|c| matches!(c.1, ZombieKind::Shuffler | ZombieKind::Sprinter | ZombieKind::Rammer)));
+        all += came.iter().filter(|c| !matches!(c.1, ZombieKind::Rammer | ZombieKind::Lobber)).count();
+        use ZombieKind::*;
+        assert!(came.iter().all(|c| matches!(c.1, Shuffler | Sprinter | Rammer | Lobber)));
     }
     println!("{all} came in {runs} runs, {shufflers} of them Shufflers, {early} in the first two minutes");
     assert!((50..=70).contains(&(shufflers * 100 / all)), "{shufflers} of {all}");

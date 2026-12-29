@@ -15,7 +15,7 @@ use sev_sim::{
 
 /// The version, the checksum of all that is sent in the scene below, and that of what a guest makes of it. If either is another, the phones of
 /// before no longer understand this one, or see something else than it does: raise [`PROTOCOL`], and put the new numbers here.
-const AGREED: (u8, u32, u32) = (10, 0x1f01_f5a3, 0x4c58_f178);
+const AGREED: (u8, u32, u32) = (11, 0xcbe6_944b, 0xaefc_3e86);
 
 /// Of bytes (FNV-1a). Whatever changes in them changes it.
 struct Of(u32);
@@ -38,9 +38,9 @@ const PARTS: [u16; 10] = [0xff, 0xfd, 0x02, 0x54, 0x08, 0xa0, 0x100, 0x200, 0x05
 fn scene(tick: u32) -> World {
     let at = |n: u32, from: f32, step: f32, many: u32| from + step * (n * 37 % many) as f32;
     let pieces = (0..130u32).map(|id| {
-        let attack = attack_of(id % 17).unwrap();
+        let attack = attack_of(id % 18).unwrap();
         let (t, total) = ((id % 40) as f32 / 60.0, 0.75);
-        let mind = match id % 10 {
+        let mind = match id % 11 {
             0 => Mind::Arrive { t },
             1 => Mind::Tumble { t, total },
             2 => Mind::Tripped { t, total },
@@ -50,6 +50,7 @@ fn scene(tick: u32) -> World {
             6 => Mind::Held { by: id - 1 },
             7 => Mind::Drum { t },
             8 => Mind::Away { t, total },
+            9 => Mind::Thrown { t, total },
             _ => Mind::Roam,
         };
         let parts = sev_sim::Parts(PARTS[id as usize % PARTS.len()]);
@@ -231,6 +232,8 @@ fn events() -> Vec<Event> {
             against: Against::Stall,
         },
         Event::Shoved { player, piece, dir },
+        Event::Thrown { by: 9, piece },
+        Event::CameDown { piece, pos: dir },
     ]
 }
 

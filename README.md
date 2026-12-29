@@ -26,6 +26,8 @@ Settings swap the hands over.
 - **A night** is five minutes in three acts: a few walkers, then sprinters and processions, then everything. When a new act
   begins, everybody standing gets one diamond back.
 - Nothing you cut ever leaves. When the fair gets crowded, halves of the same zombie find each other again and get up.
+- **The Lobber** comes after the first minute, at the fair and in the Bathhouse. It picks up arms and hands that lie about and
+  throws them at where you stand: walk out of the circle, or hit it while its hands are full. Rolling and jumping do not help.
 - **Four stalls** lean over the ways in. Cut one down and it blocks its gap for nine seconds, then stands up again.
 - The score is time alive, 10 points a second. After the first minute a bell may ring and light up a passage: get
   everybody through it in time for 40 more.
@@ -68,6 +70,21 @@ The models are made by Blender scripts in `art/` and checked in as GLB files, so
 `art/build.sh` for the characters, `art/arena/build.sh` for the places. Both write the `.blend` files as well, which are not
 checked in.
 
+## Releases
+
+Builds are on the [GitHub releases](https://github.com/decented/severending/releases) page and on Zapstore, both the same APK.
+
+1. Raise the number in `Cargo.toml` and merge it. Run the tests.
+2. `tools/build-apk.sh` from that commit, on the computer that has the release key at `~/.severending-release/severending.keystore`.
+   Check the certificate with `apksigner verify --print-certs`: its SHA-256 is
+   `da361a38fa597714045d1ea3b94fa3f17fff1acc5681132c1bcd885b30afa2df`. Android takes no update signed with another key, so
+   keep a backup of it.
+3. Tag the commit `v<number>` and attach the APK to a GitHub release.
+4. Copy the APK to `severending.apk` in this folder (git ignores it), then `zsp check` and `zsp publish`, which read `zapstore.yaml`. `zapstore/icon.png` is the launcher icon in one layer.
+5. Add the number and its commit to `docs/versions.md`.
+
+Copies from before this key (0.1.0, 0.2.0 and the first 0.3.0) have to be uninstalled first, and their scores go with them.
+
 ## Finding your way around
 
 | | |
@@ -83,15 +100,17 @@ checked in.
 
 ## Testing it
 
-`cargo test --workspace` runs everything and takes a while. The game is not finished, and 13 tests are known to fail. They mark
+`cargo test --workspace` runs everything and takes a while. The game is not finished, and 17 tests are known to fail. They mark
 open points and are left as they are until those are settled:
 
 - `sev-sim`: `a_competent_player_is_never_left_alone`, `the_stress_scene_is_cheap`, `an_armful_does_not_jump`,
   `a_crowded_night_joins_only_out_of_reach`, `odd_nights_in_the_fair`, `newcomers_are_counted_by_heads`,
-  `a_roll_on_the_wet_floor_goes_further_and_is_immune_throughout`
+  `a_roll_on_the_wet_floor_goes_further_and_is_immune_throughout`, `they_run_home_in_every_game`,
+  `hardly_anything_crumbles_with_any_number`, `nothing_ever_stands_still`
 - `sev-net`: `a_bump_hardly_puts_anybody_right_over_good_wifi`, `a_bump_hardly_puts_anybody_right_over_bluetooth`,
   `only_what_the_host_decides_puts_the_own_samurai_right`, `a_runner_going_by_hurts_the_guest_only_if_it_touches`,
-  `two_seconds_after_a_change_both_see_the_same`, `what_matters_most_is_heard_in_time_on_a_narrow_radio`
+  `two_seconds_after_a_change_both_see_the_same`, `whoever_joined_hears_of_their_own_bumps_at_once_and_only_once`,
+  `few_blows_are_shown_that_the_host_had_cut_short`
 
 `severending --help` lists the switches. On a phone they work in `DIAG` builds:
 

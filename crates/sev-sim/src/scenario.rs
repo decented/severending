@@ -21,6 +21,7 @@ impl Sim {
         // Not in the Try-out, and not in the first minute, which is the same every time.
         if matches!(self.config.scenario, Scenario::Run | Scenario::Night) {
             self.let_rammers_come();
+            self.let_lobbers_come();
         }
     }
 

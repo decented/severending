@@ -89,6 +89,8 @@ pub fn louder_to_warn(s: Sfx) -> f32 {
         Sfx::DrumHup => 1.5,
         // Only a run is warned of with it, and what a phone's speaker gives of it is much less than of the squeak that a run used to have.
         Sfx::Kick => 2.5,
+        // As it was made it is a toy's: a throw is called with it, over a full place and from nine metres off.
+        Sfx::Boing => 1.5,
         _ => 1.0,
     }
 }

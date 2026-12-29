@@ -90,7 +90,7 @@ pub enum ZombieKind {
     Rammer,
     /// Named ahead of its rules: it comes in no mode, is ruled as a Shuffler and drawn with the Hugger's body.
     Stitcher,
-    /// Named ahead of its rules: it comes in no mode, is ruled and drawn as a Shuffler.
+    /// Picks up arms and hands that lie about and throws them: see `lob.rs`.
     Lobber,
 }
 
@@ -247,6 +247,8 @@ pub enum AttackKind {
     Ram,
     /// A Rammer's torso brings its fists down: everybody in the circle.
     Slam,
+    /// A Lobber throws an arm or a hand at the circle: whoever is in it as that comes down.
+    Throw,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -280,7 +282,7 @@ pub enum Mind {
         t: f32,
         total: f32,
     },
-    /// Carried by a hugger. Harmless.
+    /// Carried by a hugger or a Lobber. Harmless.
     Held {
         by: PieceId,
     },
@@ -290,6 +292,12 @@ pub enum Mind {
     },
     /// In the water or over the side, on its way back.
     Away {
+        t: f32,
+        total: f32,
+    },
+    /// Thrown by a Lobber, on its way through the air to the middle of its circle: see `lob::arc`. Nothing touches it, and it touches nobody before it is
+    /// down.
+    Thrown {
         t: f32,
         total: f32,
     },
@@ -353,10 +361,10 @@ pub struct Way {
     pub ticks: u16,
 }
 
-/// A circle as it is announced on the floor.
+/// A circle as it is announced on the floor: where fists come down, or what a Lobber throws.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Circle {
-    /// Whose it is.
+    /// Whose it is: the torso that slams, or the arm or hand that is thrown, from the first tick of the wind-up until that is down.
     pub piece: PieceId,
     /// Its middle.
     pub at: Vec2,
@@ -510,7 +518,7 @@ pub struct World {
     /// The ways of charges, hops and runs, from the first tick of the wind-up until they are over. In the order of the pieces. As long as a Rammer turns,
     /// its way turns with it.
     pub ways: Vec<Way>,
-    /// The circles in which fists will come down, for as long.
+    /// The circles in which fists will come down, for as long, and those of what is thrown, until it is down.
     pub circles: Vec<Circle>,
     /// Where they announced it, of whoever winds up without either of those and has been pushed or shouldered off that place since.
     pub places: Vec<(PieceId, Vec2)>,
@@ -751,6 +759,17 @@ pub enum Event {
         hard: f32,
         rolled: bool,
     },
+    /// A Lobber lets go of `piece`: from here on that is in the air.
+    Thrown {
+        by: PieceId,
+        piece: PieceId,
+    },
+    /// What was thrown has come down in the middle of its circle.
+    CameDown {
+        piece: PieceId,
+        #[serde(with = "hundredths")]
+        pos: Vec2,
+    },
 }
 
 /// Places and speeds of an [`Event`] on their way to another phone: in hundredths of a metre, which nobody sees, two or three times as small as
@@ -820,7 +839,11 @@ impl Event {
                 hundredths::rounded(at);
                 hundredths::rounded(dir);
             }
-            Event::Crumbled { pos: v, .. } | Event::Slammed { pos: v, .. } | Event::Flung { dir: v, .. } | Event::Shoved { dir: v, .. } => {
+            Event::Crumbled { pos: v, .. }
+            | Event::Slammed { pos: v, .. }
+            | Event::CameDown { pos: v, .. }
+            | Event::Flung { dir: v, .. }
+            | Event::Shoved { dir: v, .. } => {
                 hundredths::rounded(v);
             }
             Event::Bumped { at, hard, .. } => {

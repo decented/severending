@@ -16,7 +16,8 @@ use glam::Vec2;
 use sev_sim::cut::shape_of;
 use sev_sim::tune::LATE_MOST;
 use sev_sim::{
-    AttackKind, Event, Mind, Parts, PlayerInput, RunConfig, Samurai, Scenario, Sim, World, DT,
+    AttackKind, Event, Mind, Parts, PlayerInput, RunConfig, Samurai, Scenario, Sight, Sim, World,
+    DT,
 };
 use std::cell::RefCell;
 
@@ -776,6 +777,9 @@ impl Run for Written {
     }
     fn set_late(&mut self, player: u8, ticks: u8) {
         self.0.set_late(player, ticks);
+    }
+    fn set_sight(&mut self, player: u8, late: u8, sight: Option<Sight>) {
+        self.0.set_sight(player, late, sight);
     }
 }
 

@@ -2302,7 +2302,7 @@ dependencies = [
 
 [[package]]
 name = "sev-audio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "lewton",
  "log",
@@ -2311,7 +2311,7 @@ dependencies = [
 
 [[package]]
 name = "sev-net"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.3.4",
  "glam",
@@ -2326,7 +2326,7 @@ dependencies = [
 
 [[package]]
 name = "sev-render"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2341,7 +2341,7 @@ dependencies = [
 
 [[package]]
 name = "sev-sim"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "glam",
  "serde",
@@ -2350,7 +2350,7 @@ dependencies = [
 
 [[package]]
 name = "sev-stage"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "glam",
  "png",
@@ -2364,7 +2364,7 @@ dependencies = [
 
 [[package]]
 name = "severending"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "android-activity",
  "android_logger",

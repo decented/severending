@@ -9,7 +9,7 @@ use sev_sim::Way;
 const AT: Vec2 = vec2(-3.0, 4.0);
 
 /// A Rammer, or what is left of one, winding up its run towards the samurai, `t` seconds in, with the line that the rules announce for it.
-fn winding(parts: Parts, t: f32) -> View {
+pub fn winding(parts: Parts, t: f32) -> View {
     let whole = parts == Parts::ALL;
     let total = if whole { tune::RAM.wind } else { tune::LEG_RAM.wind };
     posed(parts, Mind::WindUp { attack: AttackKind::Ram, t, total })
@@ -283,7 +283,7 @@ fn a_small_speaker_gives_enough_of_every_stamp_and_call() {
 }
 
 /// How loud a warning is above 300 Hz in its first 0.3 s, in dB, in the middle of forty: by itself, as a new player's phone has it.
-fn loud(place: Place, sfx: Sfx, gain: f32, pitch: f32) -> f64 {
+pub(super) fn loud(place: Place, sfx: Sfx, gain: f32, pitch: f32) -> f64 {
     let mut phone = phone_at(place);
     phone.set_volumes(0.7, 0.9, 0.8);
     phone.watch();
