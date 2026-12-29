@@ -10,7 +10,7 @@ use severending::game::{FrameIn, Game, Insets};
 use severending::net_glue::Run;
 use severending::platform::Desktop;
 use severending::render_glue::library;
-use severending::settings::place_key;
+use severending::settings::{place_key, Save};
 use std::net::{SocketAddr, UdpSocket};
 use std::time::Duration;
 
@@ -93,12 +93,14 @@ fn person(name: &str) -> Guest {
 
 #[test]
 fn whoever_joined_has_the_lanterns_of_a_whole_night() {
-    // Not every night is lasted, and no two are quite the same over a real net.
-    let lasted = (0..6u16)
+    // Not every night is lasted, and no two are quite the same over a real net. SEV_NIGHTS=5 for more of them.
+    let asked = std::env::var("SEV_NIGHTS").ok();
+    let many = asked.and_then(|n| n.parse().ok()).unwrap_or(1);
+    let lasted = (0..6 * many as u16)
         .filter(|&k| night(41_321 + k, 11 + k as u64))
-        .take(1)
+        .take(many)
         .count();
-    assert_eq!(lasted, 1, "none of six nights was lasted");
+    assert_eq!(lasted, many, "too few nights were lasted");
 }
 
 /// Whether it was lasted. What is kept has to be right either way.
@@ -122,7 +124,10 @@ fn night(port: u16, seed: u64) -> bool {
         seed: Some(5),
         ..Options::default()
     };
-    let mut g = Game::new(opts, None, &models, Box::new(Desktop), Audio::silent());
+    let dir = std::env::temp_dir().join(format!("severending-night-{}-{port}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (desktop, silent) = (Box::new(Desktop), Audio::silent());
+    let mut g = Game::new(opts, Some(dir.clone()), &models, desktop, silent);
     g.run = Some(Box::new(Played(session, Bot::default())));
     let mut n = 0u32;
     let mut seen = [0u32; 2];
@@ -185,14 +190,19 @@ fn night(port: u16, seed: u64) -> bool {
         std::thread::sleep(Duration::from_micros(200));
     }
     let (world, config) = (&host.view().world, &host.view().config);
+    // As it is found when the app is opened again.
+    drop(g);
+    let save = Save::load(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
     let kept = (
-        g.save.lanterns_at(place_key(config.place)),
-        g.save.best(config.place).night,
+        save.lanterns_at(place_key(config.place)),
+        save.best(config.place).night,
     );
     println!(
-        "seed {seed}: {:?} after {} s, playing for {} s and out of touch for {} s here; kept {kept:?}",
+        "seed {seed}: {:?} after {} s with {} crossings, playing for {} s and out of touch for {} s here; kept {kept:?}",
         world.over,
         world.score.ticks / TICK_HZ,
+        world.score.passages,
         seen[0] / 60,
         seen[1] / 60
     );

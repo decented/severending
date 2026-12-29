@@ -61,8 +61,8 @@ keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keyp
 Android only updates an app that was signed with the same key. Another machine has another debug key: there the old app has to
 be uninstalled first, and its scores go with it.
 
-Every version that goes on a device has a number of its own: `docs/versions.md`. The script refuses one that is taken, unless
-`AGAIN=1` asks for the same version once more.
+Every new version that goes on a device gets a number of its own: `docs/versions.md`, with the exceptions so far. The script refuses
+one that is taken, unless `AGAIN=1` asks for the same version once more.
 
 The models are made by Blender scripts in `art/` and checked in as GLB files, so Blender is only needed to change them:
 `art/build.sh` for the characters, `art/arena/build.sh` for the places. Both write the `.blend` files as well, which are not
@@ -117,7 +117,7 @@ adb shell "am start -n org.decented.severending/.SeverendingActivity --es args '
 ```
 
 `--host` on one device and `--join-first` on another put them in the same room; `--stress` on the host gives the busiest
-scene: two samurai, up to 96 pieces and an open passage. It is meant to have a rescue as well, and has none at the moment; that is
+scene: two samurai, 60 pieces that soon become more, and an open passage. It is meant to have a rescue as well, and has none at the moment; that is
 why `the_stress_scene_is_cheap` fails. Results are in `docs/measurements`.
 
 ## Limits worth knowing
@@ -129,6 +129,8 @@ why `the_stress_scene_is_cheap` fails. Results are in `docs/measurements`.
   full. After ten seconds it gets in.
 - If every phone but the one that opened the room loses touch just before the end of a game, and that one presses Play again
   before any is back, they come back to the room without their results. That game is then not kept on them.
+- A joined phone does not keep a game that ends while it has been in another app for more than a minute, or if the one who opened the
+  room leaves within a second of the end.
 - Somebody on your own Wi-Fi who wants to be a nuisance can keep your room out of the list of rooms. They cannot get into
   your game or stop it that way. Play over Bluetooth, or on another Wi-Fi.
 - Whoever joins has to dodge a charging zombie about a seventh of a second earlier than the one who opened the room.
@@ -136,8 +138,10 @@ why `the_stress_scene_is_cheap` fails. Results are in `docs/measurements`.
   that happened a little more often in 0.4.0 than in 0.3.0. Move closer together.
 - On a very poor Bluetooth connection, an arm that was thrown can jump for a moment on the phone that joined, after it has landed or
   when the throw is broken off. It hurts nobody then.
-- Whoever opens the room runs the game for everybody. Best scores and lanterns of the others are held to the time they really were in the
-  game, but somebody with a changed app could still give them an easy one. Join rooms of people you know.
+- Whoever opens the room runs the game for everybody. The other phones keep no best score or lantern that the rules do not allow for
+  the time the game went on there; up to fifteen seconds are added at the start and after each pause, as word of it can come late.
+  Somebody with a changed app could still give them an easy game, or one that only looks like a game. Join rooms of people you know,
+  over Bluetooth as well.
 - Everybody in a shared game needs the same version. After an update, all players have to update before they can play together
   again.
 

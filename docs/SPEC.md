@@ -98,7 +98,7 @@ Wholes clamber over barriers at x0.35 speed; small pieces pass underneath.
 for 1.5 s continuous fills the ring; leaving or being hit resets it. The rescued player gets one balance and 2.0 s of
 protection. The run ends the tick nobody is standing.
 
-**Score.** `10 x whole seconds + 40 x completed passages`. Passage offers at 20 s and every 20 s, open for 10 s. Pick the riskiest of
+**Score.** `10 x whole seconds + 40 x completed passages`. Passage offers at 20 s and every 20 s, in a night from 60 s on, open for 10 s. Pick the riskiest of
 the three routes whose entrance and exit each have fewer than 3 hazards within 3 m; otherwise skip that offer. The marked
 entrance is the end nearest the team. Every player must cross from entrance to exit in the window, once.
 
@@ -167,8 +167,9 @@ Attack telegraphs are flat floor shapes that fill as the wind-up completes: ambe
 Pixel 8: 60 fps sustained. Automatic quality starts phones at 0.85 render scale (menus and HUD stay native); High is always 1.0.
 Two slow spells of 2.5 s in a row (under 57.5 fps at High, 53 below it) step down (High at 0.72, then Medium, which keeps shadows but not edge smoothing, then Low); 20 s of keeping up tries one step up again, and that wait doubles
 each time the step fails. Shadow map 1536. Measured in `docs/measurements/README.md`. Low tier: 30 fps on a weak phone: no shadow map (blob shadows only), no MSAA, 0.7 render scale.
-The stress scene (`--stress`) is 2 samurai, 20 wholes and 40 loose parts (60 pieces), an open passage, simultaneous spins and a rescue. With
-two scripted players cutting it reaches the cap of 96 pieces, about 4 of them whole, within 5 s and stays there.
+The stress scene (`--stress`) is 2 samurai, 20 wholes and 40 loose parts (60 pieces), an open passage and simultaneous spins. It is
+meant to have a rescue as well and has none at the moment. When it was measured, the cap was 96 pieces: with two scripted players cutting it got there within
+5 s, about 4 of them whole, and stayed. The cap is 180 now (`CEILING`).
 
 ## Working rules for this repo
 

@@ -1,6 +1,7 @@
 //! Bonus passages: offers, crossing and closing.
 
 use crate::arena::{Axis, Passage};
+use crate::director::secs;
 use crate::geom;
 use crate::tune::*;
 use crate::types::*;
@@ -23,6 +24,26 @@ pub(crate) fn end_point(p: &Passage, max_end: bool) -> Vec2 {
     match p.axis {
         Axis::X => vec2(if max_end { p.max.x } else { p.min.x }, mid.y),
         Axis::Z => vec2(mid.x, if max_end { p.max.y } else { p.min.y }),
+    }
+}
+
+/// Ticks played before a passage may be offered. `None`: none ever is.
+pub(crate) fn offers_from(scenario: Scenario) -> Option<u32> {
+    match scenario {
+        Scenario::Run | Scenario::FirstMinute | Scenario::Tryout => Some(0),
+        Scenario::Night => Some(secs(NIGHT_OFFERS_FROM)),
+        Scenario::Stress | Scenario::Quiet => None,
+    }
+}
+
+impl Score {
+    /// These figures, or as much of them as there can be by the rules: a night ends with the bell, and nobody crosses more often than they are asked to.
+    pub fn possible(self, scenario: Scenario) -> Score {
+        let ticks = if scenario == Scenario::Night { self.ticks.min(secs(NIGHT_LENGTH)) } else { self.ticks };
+        // A passage is offered at the end of a tick, so nobody is through before the next.
+        let asked = |before: u32| before.saturating_sub(1) / OFFER_PERIOD_TICKS;
+        let most = offers_from(scenario).map_or(0, |from| asked(ticks).saturating_sub(asked(from)));
+        Score { ticks, passages: self.passages.min(most) }
     }
 }
 
@@ -106,5 +127,37 @@ impl Sim {
         } else {
             self.world.offer = Some(offer);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everybody is kept on their feet and nothing lies in the way, so every offer is made that can be: as many as `possible` says, and in every tick.
+    #[test]
+    fn there_are_as_many_offers_as_there_can_be() {
+        for (scenario, seconds, all) in [(Scenario::Night, 400, 12), (Scenario::Run, 400, 20), (Scenario::Quiet, 100, 0)] {
+            let mut s = Sim::new(RunConfig { players: 2, scenario, ..RunConfig::default() });
+            let mut made = 0;
+            for _ in 0..seconds * TICK_HZ {
+                s.world.pieces.clear();
+                for p in &mut s.world.players {
+                    (p.balance, p.shield) = (3, 5.0);
+                }
+                let before = made;
+                s.step(&[]);
+                made += s.events.iter().filter(|e| matches!(e, Event::OfferOpen { .. })).count() as u32;
+                let ticks = s.world.score.ticks;
+                let most = Score { ticks, passages: u32::MAX }.possible(scenario);
+                assert_eq!(most, Score { ticks, passages: before }, "{scenario:?}");
+                if s.world.over.is_some() {
+                    break;
+                }
+            }
+            assert_eq!(made, all, "{scenario:?}");
+        }
+        let night = Score { ticks: u32::MAX, passages: u32::MAX }.possible(Scenario::Night);
+        assert_eq!((night.ticks, night.passages), (secs(NIGHT_LENGTH), 12));
     }
 }

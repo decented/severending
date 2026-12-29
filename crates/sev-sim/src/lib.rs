@@ -332,12 +332,7 @@ impl Sim {
             return;
         }
         self.step_offer(&before);
-        let offers = self.config.passages
-            && match self.config.scenario {
-                Scenario::Run | Scenario::FirstMinute | Scenario::Tryout => true,
-                Scenario::Night => self.world.score.seconds() as f32 >= tune::NIGHT_OFFERS_FROM,
-                Scenario::Stress | Scenario::Quiet => false,
-            };
+        let offers = self.config.passages && passage::offers_from(self.config.scenario).is_some_and(|from| self.world.score.ticks >= from);
         if offers && self.world.tick.is_multiple_of(tune::OFFER_PERIOD_TICKS) {
             self.open_offer();
         }

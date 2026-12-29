@@ -205,25 +205,63 @@ struct Ended {
 struct Shared {
     /// Where and how it is played, as it was told when the game began.
     config: RunConfig,
-    /// Seconds in it, by the own clock.
+    /// Seconds in it, by the own clock. Not those in which it stands still.
     time: f64,
+    /// Seconds in which it stood still, as far as was heard here. The word to go on may have come late, and then some of them were played after all.
+    rest: f64,
+    /// It was broken off. Only its results can still come.
+    broken: bool,
     /// What may be kept of the host's figures. They count as they are when the game is over; whatever is said after that changes nothing.
     end: Option<Score>,
     /// It is in the records.
     kept: bool,
 }
 
-/// Seconds the host's count may be ahead of the own one. Somebody may be out of touch for ten as the game begins, and it goes on without them.
+/// Seconds the host's count may be ahead of the own one. Somebody may be out of touch for ten as the game begins, and it goes on without them. As much
+/// standing still may turn out to have been play.
 const HEARD_LATE: f64 = 15.0;
 
+/// Whether the game goes on in this phase for all that is known here. The others play on while this phone is out of touch, which is what seat 0 means.
+fn goes_on(phase: Phase) -> bool {
+    matches!(phase, Phase::Playing | Phase::Waiting { seat: 0, .. })
+}
+
 impl Shared {
-    /// The host's figures, or as much of them as there was time for.
+    fn new(config: RunConfig) -> Shared {
+        Shared {
+            config,
+            time: 0.0,
+            rest: 0.0,
+            broken: false,
+            end: None,
+            kept: false,
+        }
+    }
+
+    fn pass(&mut self, phase: Phase, dt: f64) {
+        if self.broken || self.end.is_some() {
+        } else if goes_on(phase) {
+            self.time += dt;
+        } else {
+            self.rest = (self.rest + dt).min(HEARD_LATE);
+        }
+    }
+
+    /// So many ticks have been seen in the running game. If they are more than were counted, it went on while it seemed to stand still.
+    fn sees(&mut self, ticks: u32) {
+        let more = (ticks as f64 / sev_sim::TICK_HZ as f64 - self.time).clamp(0.0, self.rest);
+        self.time += more;
+        self.rest -= more;
+    }
+
+    /// The host's figures, or as much of them as there was time for and as the rules allow.
     fn fits(&self, told: Score) -> Score {
-        let ticks = told
-            .ticks
-            .min(((self.time + HEARD_LATE) * sev_sim::TICK_HZ as f64) as u32);
-        let passages = told.passages.min(ticks / tune::OFFER_PERIOD_TICKS + 1);
-        Score { ticks, passages }
+        let most = ((self.time + HEARD_LATE) * sev_sim::TICK_HZ as f64) as u32;
+        Score {
+            ticks: told.ticks.min(most),
+            ..told
+        }
+        .possible(self.config.scenario)
     }
 }
 
@@ -1287,36 +1325,42 @@ impl Game {
             self.shared = None;
             return;
         };
-        match view.phase {
-            // While this phone is out of touch the others play on.
-            Phase::Playing | Phase::Waiting { .. } => {
-                if self.shared.as_ref().is_none_or(|s| s.end.is_some()) {
-                    self.shared = Some(Shared {
-                        config: view.config,
-                        time: 0.0,
-                        end: None,
-                        kept: false,
-                    });
-                }
+        let (phase, score) = (view.phase, view.world.score);
+        match phase {
+            Phase::Playing => {
+                // Nothing else begins a game.
+                let on = self.shared.take().filter(|s| !s.broken && s.end.is_none());
+                let s = self.shared.insert(on.unwrap_or(Shared::new(view.config)));
+                s.pass(phase, dt as f64);
+                s.sees(score.ticks);
+            }
+            Phase::Waiting { .. } | Phase::Paused { .. } | Phase::Resuming(_) => {
+                self.shared = self.shared.take().filter(|s| !s.broken);
                 if let Some(s) = &mut self.shared {
-                    s.time += dt as f64;
+                    s.pass(phase, dt as f64);
+                }
+            }
+            Phase::Interrupted => {
+                if let Some(s) = &mut self.shared {
+                    s.broken = true;
                 }
             }
             Phase::Results => {
                 if let Some(s) = &mut self.shared {
-                    s.end.get_or_insert(s.fits(view.world.score));
+                    s.end.get_or_insert(s.fits(score));
                 }
             }
-            Phase::Lobby | Phase::Connecting | Phase::Countdown(_) => self.shared = None,
-            _ => {}
+            Phase::Lobby | Phase::Connecting | Phase::Countdown(_) | Phase::Closed(_) => {
+                self.shared = None
+            }
         }
     }
 
     /// The phone has not let the app do anything for so long. The others may have played on.
     pub fn was_stopped(&mut self, seconds: f32) {
-        if let Some(s) = self.shared.as_mut().filter(|s| s.end.is_none()) {
+        if let (Some(s), Some(run)) = (&mut self.shared, &self.run) {
             // Whoever is gone for longer is out of the game.
-            s.time += (seconds as f64).min(HEARD_LATE);
+            s.pass(run.view().phase, (seconds as f64).min(HEARD_LATE));
         }
     }
 
@@ -1988,6 +2032,14 @@ mod tests {
                 });
             }
         }
+        /// The same without a picture being drawn, for those who need many.
+        fn hears(&mut self, phase: Phase, dt: f32) {
+            self.seen.borrow_mut().phase = Some(phase);
+            let run = self.g.run.as_mut().unwrap();
+            run.update(dt, PlayerInput::default());
+            self.g.keep_own_count(dt);
+            self.g.mood_and_records();
+        }
         fn starts(&mut self) {
             self.pass(Phase::Lobby, 2, 0.1);
             self.pass(Phase::Countdown(1.0), 3, 1.0);
@@ -2176,6 +2228,331 @@ mod tests {
         j.ends(NIGHT, 7, End::Bell);
         assert_eq!(j.kept(), (0b111, 3280, 0, 0));
         assert_eq!(j.g.save.best(Place::Bath), Best::default());
+    }
+
+    /// Whatever is on the way: any number of nights with somebody honest in them, and not one lantern is lost. The host pauses, its messages come late, the
+    /// phone is out of touch, is stopped by the system, comes late to the beginning or gives up just before the bell and hears of it after all.
+    #[test]
+    fn no_lantern_is_lost_whatever_is_on_the_way() {
+        const STEP: f64 = 0.1;
+        let (mut stops, mut gave_up, mut pauses) = (0, 0, 0);
+        for seed in 0..3000 {
+            let mut dice = sev_sim::rng::Rng::new(seed);
+            // How rough it is: messages take up to this long, and pauses are this frequent. The last is far more
+            // than is likely while the link still carries anything: without a word for a second and a half it counts as lost.
+            let late: f32 = [0.1, 1.0, 1.4, 5.0][dice.below(4)];
+            let often = [0.0, 0.01, 0.05][dice.below(3)];
+            // Often only the word to go on is late, never the one to stop: what is lost then is not made up for.
+            let uneven = dice.below(2) == 0;
+            let mut j = Joined::new(Scenario::Night);
+            j.hears(Phase::Lobby, 0.1);
+            j.hears(Phase::Countdown(1.0), 0.1);
+            // What the host is at, for how much longer, and what of it is still on the way: when it gets here, and what it says.
+            let (mut now, mut played, mut host, mut left) = (0.0f64, 0.0f64, Phase::Playing, 0.0);
+            let mut way = std::collections::VecDeque::new();
+            // Out of touch from the start for up to ten seconds: the others begin without this phone.
+            let mut cut = dice.range(0.0, 10.0) as f64 * dice.below(2) as f64;
+            let (mut since, mut heard, mut stopped, mut out) =
+                (0.0, Phase::Connecting, 0.0f64, false);
+            way.push_back((dice.range(0.0, late.min(4.0)) as f64, Phase::Playing));
+            // Never for longer than that before the bell: for whoever is, the night is over by the rules.
+            let last = 300.0 - dice.range(0.5, 9.0) as f64;
+            let at_the_end = dice.below(3) == 0;
+            while !matches!(heard, Phase::Results) {
+                now += STEP;
+                let before = host;
+                match host {
+                    Phase::Playing => {
+                        played += STEP;
+                        if played >= 300.0 {
+                            host = Phase::Results;
+                        } else if dice.f32() < often && played < last - 10.0 {
+                            (host, left) = (Phase::Paused { by: 0 }, dice.range(0.1, 40.0) as f64);
+                            pauses += 1;
+                        }
+                    }
+                    Phase::Paused { .. } | Phase::Resuming(_) => {
+                        left -= STEP;
+                        if left <= 0.0 {
+                            let on = matches!(host, Phase::Paused { .. });
+                            (host, left) = if on {
+                                (Phase::Resuming(3.0), 3.0)
+                            } else {
+                                (Phase::Playing, 0.0)
+                            };
+                        }
+                    }
+                    _ => {}
+                }
+                if host != before {
+                    let prompt = uneven && matches!(host, Phase::Paused { .. });
+                    let after = if prompt { 0.0 } else { dice.range(0.0, late) };
+                    way.push_back((now + after as f64, host));
+                }
+                let quiet = now >= since + cut;
+                if quiet && stopped == 0.0 && heard != Phase::Connecting && !out {
+                    if at_the_end && played >= last && before == Phase::Playing {
+                        // Longer than anybody waits, and then the link is there again.
+                        (since, cut, out) = (now, dice.range(12.0, 50.0) as f64, true);
+                    } else if dice.f32() < 0.004 && played < last {
+                        (since, cut) = (now, dice.range(0.5, 9.0) as f64);
+                        if dice.below(2) == 0 {
+                            // Nothing at all happens in the app for that long.
+                            stopped = cut;
+                            stops += 1;
+                        }
+                    }
+                }
+                let away = now < since + cut;
+                if stopped > 0.0 {
+                    if !away {
+                        j.g.was_stopped(stopped as f32);
+                        stopped = 0.0;
+                    }
+                    continue;
+                }
+                while !away && way.front().is_some_and(|w| w.0 <= now) {
+                    heard = way.pop_front().unwrap().1;
+                }
+                let shown = match heard {
+                    Phase::Connecting => heard,
+                    // Having given up, it hears nothing more of the game but its results.
+                    Phase::Results if !away => heard,
+                    _ if out && now - since > 11.5 => Phase::Interrupted,
+                    _ if away && now - since > 1.5 => Phase::Waiting { seat: 0, left: 1.0 },
+                    _ => heard,
+                };
+                gave_up += (shown == Phase::Interrupted && now - since < 11.65) as u32;
+                if shown == Phase::Results {
+                    // It may take a moment longer to hear how it ended.
+                    j.says(NIGHT, 7, None);
+                    j.hears(shown, STEP as f32);
+                    j.says(NIGHT, 7, Some(End::Bell));
+                } else if !away && heard == Phase::Playing {
+                    // What is on the screen is a moment old.
+                    j.says(((played - 0.2).max(0.0) * 60.0) as u32, 0, None);
+                }
+                j.hears(shown, STEP as f32);
+            }
+            assert_eq!(j.kept(), (0b111, 3280, 0, 0), "seed {seed}, {played} s");
+        }
+        println!("{pauses} pauses, stopped {stops} times, {gave_up} gave up before the bell");
+        assert!(stops > 1000 && gave_up > 500 && pauses > 1000);
+    }
+
+    /// Eighteen pauses, and each time the word to go on comes a second late.
+    #[test]
+    fn a_word_that_comes_late_again_and_again_costs_no_lantern() {
+        let mut j = Joined::new(Scenario::Night);
+        j.starts();
+        let mut played = 0;
+        for _ in 0..18 {
+            j.pass(Phase::Playing, 14, 1.0);
+            j.pass(Phase::Paused { by: 0 }, 5, 1.0);
+            j.pass(Phase::Resuming(1.0), 3, 1.0);
+            // The host plays already.
+            j.pass(Phase::Resuming(0.0), 1, 1.0);
+            played += 15;
+            j.says(played * 60, 0, None);
+        }
+        j.pass(Phase::Playing, 30, 1.0);
+        j.ends(NIGHT, 7, End::Bell);
+        assert_eq!(j.kept(), (0b111, 3280, 0, 0));
+    }
+
+    fn resting() -> [Phase; 6] {
+        [
+            Phase::Paused { by: 0 },
+            Phase::Paused { by: 1 },
+            Phase::Resuming(1.0),
+            Phase::Resuming(0.0),
+            Phase::Waiting { seat: 1, left: 5.0 },
+            Phase::Waiting { seat: 2, left: 0.0 },
+        ]
+    }
+
+    /// From the room to the results by way of all that is not play.
+    #[test]
+    fn nothing_but_play_begins_a_game() {
+        let nothing = game(None).save;
+        let away = Phase::Waiting { seat: 0, left: 5.0 };
+        for scenario in [Scenario::Night, Scenario::Run] {
+            for phase in resting().into_iter().chain([away, Phase::Interrupted]) {
+                let mut j = Joined::new(scenario);
+                j.starts();
+                j.pass(phase, 300, 1.0);
+                j.ends(NIGHT, 12, End::Bell);
+                assert_eq!(j.g.save, nothing, "{scenario:?}, {phase:?}");
+            }
+        }
+    }
+
+    /// A game that was broken off does not go on. Its results may still come: a phone that has waited as long as it may gives up by itself, and the bell
+    /// may have rung for it all the same.
+    #[test]
+    fn a_game_that_was_broken_off_does_not_go_on() {
+        let nothing = game(None).save;
+        let broken = |phases: &[(Phase, u32)]| {
+            let mut j = Joined::new(Scenario::Night);
+            j.starts();
+            j.pass(Phase::Playing, 299, 1.0);
+            j.pass(Phase::Interrupted, 100, 1.0);
+            for &(phase, seconds) in phases {
+                j.pass(phase, seconds, 1.0);
+            }
+            j.ends(NIGHT, 7, End::Bell);
+            j
+        };
+        assert_eq!(broken(&[]).kept(), (0b111, 3280, 0, 0));
+        for phase in resting() {
+            assert_eq!(broken(&[(phase, 3)]).g.save, nothing, "{phase:?}");
+        }
+        // Another one begins at nothing.
+        assert_eq!(broken(&[(Phase::Playing, 5)]).kept(), (0, 200, 0, 0));
+    }
+
+    /// The results of a game that was broken off are written down once, and not again when they are told again, or after the app has been closed and opened.
+    #[test]
+    fn what_was_won_is_written_down_once() {
+        let mut j = Joined::new(Scenario::Night);
+        j.starts();
+        j.pass(Phase::Playing, 299, 1.0);
+        j.pass(Phase::Interrupted, 3, 1.0);
+        j.ends(NIGHT, 2, End::Bell);
+        let kept = (0b011, 3080, 0, 0);
+        assert_eq!(j.kept(), kept);
+        // Better ones for the same game, straight away and by way of another interruption.
+        j.ends(NIGHT, 12, End::Bell);
+        j.pass(Phase::Interrupted, 3, 1.0);
+        j.ends(NIGHT, 12, End::Bell);
+        assert_eq!(j.kept(), kept);
+        // The app is opened again, finds what was written down, and is told of that game once more.
+        let mut again = Joined::new(Scenario::Night);
+        again.g.save = j.g.save.clone();
+        again.pass(Phase::Connecting, 3, 1.0);
+        again.ends(NIGHT, 12, End::Bell);
+        again.pass(Phase::Interrupted, 3, 1.0);
+        again.ends(NIGHT, 12, End::Bell);
+        assert_eq!(again.kept(), kept);
+        assert_eq!(again.g.save, j.g.save);
+    }
+
+    /// No night has more than twelve crossings or is longer than a night, however long it is said to have been.
+    #[test]
+    fn no_night_is_better_than_a_night_can_be() {
+        for (seconds, told) in [(300, NIGHT), (900, 54_000), (900, u32::MAX)] {
+            for passages in [12, 13, 16, u32::MAX] {
+                let mut j = Joined::new(Scenario::Night);
+                j.starts();
+                j.pass(Phase::Playing, seconds, 1.0);
+                j.ends(told, passages, End::Bell);
+                assert_eq!(
+                    j.kept(),
+                    (0b111, 3000 + 12 * 40, 0, 0),
+                    "{told}, {passages}"
+                );
+            }
+        }
+    }
+
+    /// A host may say what it likes in whatever order. What is kept is never more than the rules allow for the time in the game, and nothing where none has begun.
+    #[test]
+    fn no_order_of_messages_makes_a_record() {
+        // Time counts once a game has begun, and at most fifteen seconds of what lies between two stretches of play.
+        for seed in 0..2000 {
+            let mut dice = sev_sim::rng::Rng::new(seed);
+            let scenario = [Scenario::Night, Scenario::Run][dice.below(2)];
+            let mut j = Joined::new(scenario);
+            // The longest game there was: seconds of play, seconds of rest since the last of them that may yet count, and whether it is over.
+            let (mut most, mut game) = (0.0f64, None::<(f64, f64, bool)>);
+            for _ in 0..40 {
+                let phase = match dice.below(11) {
+                    0 => Phase::Lobby,
+                    1 => Phase::Countdown(1.0),
+                    2 => Phase::Interrupted,
+                    3 | 4 => Phase::Results,
+                    5 | 6 => Phase::Playing,
+                    7 => Phase::Waiting { seat: 0, left: 5.0 },
+                    _ => resting()[dice.below(6)],
+                };
+                let say =
+                    |d: &mut sev_sim::rng::Rng| [0, 700, NIGHT, 100_000, u32::MAX][d.below(5)];
+                j.says(
+                    say(&mut dice),
+                    say(&mut dice),
+                    [None, Some(End::Bell)][dice.below(2)],
+                );
+                let seconds = 1 + dice.below(120) as u32;
+                (0..seconds).for_each(|_| j.hears(phase, 1.0));
+                let long = seconds as f64;
+                game = match (phase, game) {
+                    (Phase::Lobby | Phase::Countdown(_), _) => None,
+                    (Phase::Playing, Some((time, rest, false))) => {
+                        Some((time + rest + long, 0.0, false))
+                    }
+                    (Phase::Playing, _) => Some((long, 0.0, false)),
+                    (Phase::Results | Phase::Interrupted, Some((time, rest, _))) => {
+                        Some((time, rest, true))
+                    }
+                    (_, Some((_, _, true))) => None,
+                    (Phase::Waiting { seat: 0, .. }, Some((time, rest, _))) => {
+                        Some((time + long, rest, false))
+                    }
+                    (_, Some((time, rest, _))) => Some((time, (rest + long).min(15.0), false)),
+                    (_, None) => None,
+                };
+                most = most.max(game.map_or(0.0, |g| g.0));
+            }
+            let (lanterns, night, time, score) = j.kept();
+            let room = if most > 0.0 { most as u32 + 15 } else { 0 };
+            assert!(
+                night <= (room * 10 + room / 20 * 40).min(3480),
+                "seed {seed}: {night} in {most} s"
+            );
+            assert!(
+                time <= room && score <= room * 10 + room / 20 * 40,
+                "seed {seed}: {time}, {score} in {most} s"
+            );
+            assert!(
+                lanterns == 0 || room >= 300,
+                "seed {seed}: lanterns in {most} s"
+            );
+        }
+    }
+
+    /// A game that stands still earns nothing, however long it does and whatever the host says it was, and nor does a phone that is stopped meanwhile.
+    #[test]
+    fn standing_still_and_waiting_earn_nothing() {
+        let play = |scenario, wait: &dyn Fn(&mut Joined)| {
+            let mut j = Joined::new(scenario);
+            j.starts();
+            j.pass(Phase::Playing, 100, 1.0);
+            wait(&mut j);
+            j.ends(u32::MAX, u32::MAX, End::Bell);
+            j.kept()
+        };
+        for scenario in [Scenario::Night, Scenario::Run] {
+            let without = play(scenario, &|_| {});
+            for phase in resting() {
+                let long = play(scenario, &|j| j.pass(phase, 1000, 1.0));
+                assert_eq!(long, without, "{scenario:?}, {phase:?}");
+                // It also says that the game went on all the while.
+                let told = play(scenario, &|j| {
+                    for n in 0..1000 {
+                        j.says(6000 + n * 60, 5, None);
+                        j.pass(phase, 1, 1.0);
+                    }
+                });
+                assert_eq!(told, without, "{scenario:?}, {phase:?}, told otherwise");
+                let stopped = play(scenario, &|j| {
+                    for _ in 0..50 {
+                        j.pass(phase, 1, 1.0);
+                        j.g.was_stopped(15.0);
+                    }
+                });
+                assert_eq!(stopped, without, "{scenario:?}, {phase:?}, stopped");
+            }
+        }
     }
 
     #[test]

@@ -1131,7 +1131,7 @@ pub fn results(ui: &mut Ui, o: &Outcome) -> Vec<Cmd> {
         row(
             44.0,
             &format!("{n} crossing{} × 40", if n == 1 { "" } else { "s" }),
-            format!("{}", n * 40),
+            format!("{}", n.saturating_mul(40)),
             Palette::CREAM,
             false,
         );

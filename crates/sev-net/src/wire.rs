@@ -239,7 +239,8 @@ impl Stage {
             Stage::Countdown(s) => Stage::Countdown(secs(s)),
             Stage::Resuming(s) => Stage::Resuming(secs(s)),
             Stage::Waiting { seat, left } => Stage::Waiting {
-                seat: seat.min(MAX_PLAYERS as u8 - 1),
+                // The host does not wait for itself. Seat 0 is said here only, by a phone that is out of touch.
+                seat: seat.clamp(1, MAX_PLAYERS as u8 - 1),
                 left: secs(left),
             },
             Stage::Paused { by } => Stage::Paused {
@@ -856,6 +857,21 @@ mod tests {
             again: false,
             connected: true,
             gone: false,
+        }
+    }
+
+    /// Seat 0 means that this phone itself is out of touch, and that counts as time in the game. No host can say so.
+    #[test]
+    fn nobody_is_told_to_wait_for_the_host() {
+        for said in 0..=u8::MAX {
+            let Stage::Waiting { seat, .. } = (Stage::Waiting {
+                seat: said,
+                left: 5.0,
+            })
+            .checked() else {
+                panic!("another stage");
+            };
+            assert_eq!(seat, said.clamp(1, MAX_PLAYERS as u8 - 1));
         }
     }
 
