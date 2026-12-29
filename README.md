@@ -130,7 +130,9 @@ scene: two samurai, up to 96 pieces, an open passage and a rescue. Results are i
 - Somebody on your own Wi-Fi who wants to be a nuisance can keep your room out of the list of rooms. They cannot get into
   your game or stop it that way. Play over Bluetooth, or on another Wi-Fi.
 - Whoever joins has to dodge a charging zombie about a seventh of a second earlier than the one who opened the room.
-- On a poor Bluetooth connection a blow is sometimes shown a moment late on the phone that joined.
+- On a poor connection, over Wi-Fi or Bluetooth, a hit on somebody who joined can come too late to dodge. Move closer together.
+- Everybody in a shared game needs the same version. After an update, all players have to update before they can play together
+  again.
 
 MIT licence. The music and sounds are by Decented under CC BY 4.0, made from CC0 recordings: see
 `crates/sev-audio/assets/LICENCE.md`. Fonts are under the SIL Open Font Licence, next to their files.

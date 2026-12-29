@@ -15,8 +15,9 @@ description: |
   no ads.
 
   An early version, still being worked on. Wi-Fi play is not encrypted, so play on
-  networks you trust. On a poor connection, the phone that joined can get the
-  warning of an attack late.
+  networks you trust. On a poor connection, a hit on a player who joined can come
+  too late to dodge. Everybody in a shared game needs the same version, so all
+  players have to update.
 license: MIT
 website: https://github.com/decented/severending
 tags: [game, action, coop, multiplayer, bluetooth]

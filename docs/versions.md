@@ -2,7 +2,7 @@
 
 Every version that is put on a device has a number of its own, higher than every one before it: in `Cargo.toml`, on the first page of the game and in Android's list of apps. A version is written down here as soon as it is on a device. From then on `tools/build-apk.sh` builds that number, or a lower one, only from the commit that stands here.
 
-Devices with different versions of the messages cannot play together. A build that listens to launch arguments (`DIAG=1`) carries `-test` behind its number.
+Devices with different versions of the messages cannot play together: all players in a shared game have to update. A build that listens to launch arguments (`DIAG=1`) carries `-test` behind its number.
 
 | Number | Commit | App | Messages | On devices since | What is new |
 |---|---|---|---|---|---|
