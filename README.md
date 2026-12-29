@@ -142,8 +142,12 @@ why `the_stress_scene_is_cheap` fails. Results are in `docs/measurements`.
   somebody could give those who join all three lanterns and the best possible night after a moment in the game, and in Endless any time
   and any score. That would stay in their records. Join rooms of people you know, over Bluetooth as well.
 - What you win in somebody else's room is kept if your phone was in the running game and gets its results, even if it missed the
-  beginning or had already shown that the game was broken off. If it lost touch just before every stretch of play and was only back
-  for the results, nothing is kept.
+  beginning or had already shown that the game was broken off. If you were on your way back to the room by then, it still counts if
+  the same game goes on within fifteen seconds. If your phone lost touch just before every stretch of play and was only back for the
+  results, nothing is kept.
+- Whoever opens the room gets a new night with every choice of place or mode, even if they pick the same again. Only `--seed` on the
+  command line repeats a night. Then the others cannot tell two games apart: whoever gave up the first and is let into the second may
+  keep the results of the second without having played in it.
 - Everybody in a shared game needs the same version. After an update, all players have to update before they can play together
   again.
 

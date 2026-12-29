@@ -17,6 +17,11 @@ This file records the engineering decisions and the contracts between crates. Th
   colour and baked AO live in vertex colours.
 - No Nostr, no accounts, no internet anywhere in the dependency tree.
 - No blood, gore or exposed anatomy. Cut faces are flat, bright, graphic discs.
+- Records of whoever joins: the host's results are believed, within what a night can have. They count once, for a game this phone has seen
+  running, and only while seed, place, kind and seat are those it began with. The host draws a new seed for every choice of place or mode and
+  for every game after the last; only `--seed` repeats one, and then two games cannot be told apart. A game that was given up is put aside for
+  at most 15 s in the room or on the way there, as the phone may be let in again just then; a countdown, leaving or closing ends it at once.
+  How long the phone was in the game, or how long a pause lasts, is not counted.
 
 ## Coordinates and units
 

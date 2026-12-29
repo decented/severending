@@ -3,15 +3,16 @@
 //! believed.
 
 use sev_net::{Guest, Phase, Room, Session, View};
-use sev_sim::{lanterns, End, Event, PlayerInput, RunConfig, Scenario, Score, TICK_HZ};
+use sev_sim::{lanterns, End, Event, Place, PlayerInput, RunConfig, Scenario, Score, TICK_HZ};
 use severending::audio_glue::Audio;
 use severending::bot::Bot;
 use severending::cli::Options;
-use severending::game::{FrameIn, Game, Insets};
+use severending::game::{FrameIn, Game, Insets, TouchPhase};
 use severending::net_glue::Run;
 use severending::platform::Desktop;
 use severending::render_glue::library;
 use severending::settings::{Save, PLACE};
+use severending::ui::menus::Cmd;
 use std::cell::Cell;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
@@ -133,8 +134,12 @@ struct Table {
     lie: Rc<Cell<Option<Score>>>,
     /// Seconds from one picture to the next on the phone.
     dt: Rc<Cell<f32>>,
+    /// How large the picture is drawn, in pixels to a point.
+    ppp: f32,
     /// Pictures in which the phone was in the running game.
     playing: u32,
+    /// What the phone has shown, one after the other.
+    shown: Vec<String>,
     n: u32,
 }
 
@@ -184,7 +189,9 @@ impl Table {
             dir,
             lie,
             dt,
+            ppp: 1.0,
             playing: 0,
+            shown: Vec::new(),
             n: 0,
         }
     }
@@ -207,16 +214,22 @@ impl Table {
             s.0.drain_events();
         }
         self.relay.pump();
-        self.g.frame(&FrameIn {
-            dt: DT,
+        let (_, ppp) = self.g.frame(&FrameIn {
+            dt: self.dt.get(),
             size_px: (2400, 1080),
             native_ppp: 2.625,
             mm_per_px: 0.06,
             insets: Insets::default(),
         });
+        self.ppp = ppp;
         self.relay.pump();
         std::thread::sleep(Duration::from_micros(200));
         self.playing += (self.phase() == Phase::Playing) as u32;
+        let phase = format!("{:?}", self.phase());
+        let phase = phase.split(['(', ' ']).next().unwrap();
+        if self.shown.last().is_none_or(|s| s != phase) {
+            self.shown.push(phase.into());
+        }
         self.n += 1;
         assert!(self.n < 60_000, "it does not end: {:?}", self.phase());
     }
@@ -229,6 +242,11 @@ impl Table {
 
     fn phase(&self) -> Phase {
         self.g.run.as_ref().unwrap().view().phase
+    }
+    /// Which game it is, by the host and by the phone.
+    fn seeds(&self) -> (u64, u64) {
+        let phone = self.g.run.as_ref().unwrap().view().config.seed;
+        (self.host.0.view().config.seed, phone)
     }
     fn ticks(&self) -> u32 {
         self.host.0.view().world.score.ticks
@@ -369,6 +387,278 @@ fn whoever_gave_up_and_came_back_to_the_same_game_keeps_the_night() {
     });
     assert!(lasted, "no night was lasted");
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The host's own app, for what it makes of a choice in the open room: what it tells the session is kept here.
+struct Chooser {
+    view: View,
+    told: Rc<Cell<Option<RunConfig>>>,
+}
+
+impl Run for Chooser {
+    fn update(&mut self, _: f32, _: PlayerInput) {}
+    fn view(&self) -> &View {
+        &self.view
+    }
+    fn drain_events(&mut self) -> Vec<Event> {
+        Vec::new()
+    }
+    fn set_ready(&mut self, _: bool) {}
+    fn start_now(&mut self) {}
+    fn pause(&mut self) {}
+    fn resume(&mut self) {}
+    fn play_again(&mut self) {}
+    fn set_config(&mut self, config: RunConfig) {
+        self.told.set(Some(config));
+    }
+    fn leave(&mut self) {}
+}
+
+/// What the app tells the session when the host picks what is picked already. `fixed`: a seed from the command line.
+fn picks_the_same(view: &View, fixed: Option<u64>, by_place: bool) -> RunConfig {
+    let (models, _) = library(view.config.place);
+    let opts = Options {
+        seed: fixed,
+        ..Options::default()
+    };
+    let mut g = Game::new(opts, None, &models, Box::new(Desktop), Audio::silent());
+    let told = Rc::new(Cell::new(None));
+    g.run = Some(Box::new(Chooser {
+        view: view.clone(),
+        told: told.clone(),
+    }));
+    if by_place {
+        g.perform(Cmd::WhereTo);
+        g.perform(Cmd::ChoosePlace(view.config.place));
+    } else {
+        g.perform(Cmd::Mode(view.config.scenario == Scenario::Run));
+    }
+    told.get().expect("the session was told")
+}
+
+/// The answer to what the phone asked before it gave up: the welcome is there first, and the word that the game stands in a pause comes `late` pictures
+/// after it, or is lost and sent again. With `tap`, a finger comes up from "Back to the room" in the first picture after the welcome.
+fn lets_go_in_the_gap(t: &mut Table, late: Option<u32>, tap: bool) {
+    // Which connection a packet belongs to; the last one is that of the answer. The first of them is a short word, the second has the welcome.
+    let of = |p: &[u8]| p[2..6].to_vec();
+    let mut held = t.relay.held.take().unwrap();
+    let newest = of(held.last().unwrap());
+    let first = held.iter().position(|p| of(p) == newest).unwrap();
+    let rest = held.split_off(first + 2);
+    let to = t.relay.phone.unwrap();
+    let at = (1200.0 - 95.0 * t.ppp, 540.0 + 99.0 * t.ppp);
+    t.relay.up = false;
+    if tap {
+        t.g.touch(7, TouchPhase::Down, at, 0.0);
+    }
+    t.step();
+    if tap {
+        t.g.touch(7, TouchPhase::Up, at, 0.0);
+    }
+    for p in &held {
+        let _ = t.relay.near.send_to(p, to);
+    }
+    for n in 0..100 {
+        if late == Some(n) {
+            for p in &rest {
+                let _ = t.relay.near.send_to(p, to);
+            }
+        }
+        t.relay.up |= n > 0 && late.is_none_or(|l| n >= l);
+        t.step();
+    }
+}
+
+/// As before, but in the moment between being let in and being told that the game stands in a pause, a finger taps "Back to the room". The room is on the
+/// screen for a moment, and then the same game again: it is still theirs. Without the tap nothing else may come of it.
+#[test]
+fn a_tap_on_back_to_the_room_as_the_game_comes_back_costs_nothing() {
+    let (mut wrong, mut taps) = (Vec::new(), 0);
+    let ways = [Some(3), Some(12), None].map(|late| [(late, false), (late, true)]);
+    for (k, (late, tap)) in ways.into_iter().flatten().enumerate() {
+        let mut t = Table::new(41_461 + k as u16, 11, 1, true);
+        t.until(|t| t.ticks() >= 296 * TICK_HZ || t.over());
+        assert!(!t.over(), "the night is lost already");
+        t.host.0.pause();
+        t.until(|t| t.phase() == Phase::Paused { by: 0 });
+        let (seeds, played, ticks) = (t.seeds(), t.playing, t.ticks());
+        assert_eq!(seeds.0, seeds.1);
+        t.dt.set(0.016);
+        t.relay.up = false;
+        // Only what it asks last gets through.
+        t.until(|t| matches!(t.phase(), Phase::Waiting { seat: 0, left } if left < 2.97));
+        (t.relay.up, t.relay.held) = (true, Some(Vec::new()));
+        t.until(|t| t.phase() == Phase::Interrupted);
+        t.shown.clear();
+        lets_go_in_the_gap(&mut t, late, tap);
+        let shown = t.shown.clone();
+        t.dt.set(DT);
+        assert_eq!((t.phase(), t.ticks()), (Phase::Paused { by: 0 }, ticks));
+        assert_eq!(shown.contains(&"Lobby".to_string()), tap, "{shown:?}");
+        taps += tap as u32;
+        t.host.0.resume();
+        t.until(|t| matches!(t.phase(), Phase::Resuming(left) if left < 0.2));
+        assert_eq!(t.seeds(), seeds, "another seed after the pause");
+        t.relay.up = false;
+        t.until(Table::over);
+        t.relay.up = true;
+        t.until(|t| t.phase() == Phase::Results);
+        (0..60).for_each(|_| t.step());
+        assert_eq!(t.playing, played, "it was in the running game again");
+        assert_eq!(t.seeds(), seeds, "another seed at the results");
+        let (won, kept) = (t.won(), t.on_disk());
+        let what = format!("late {late:?}, tap {tap}, shown {shown:?}: {won:?} won, {kept:?} kept");
+        println!("{what}");
+        assert!(won.0 != 0);
+        if kept != won {
+            wrong.push(what);
+        }
+    }
+    assert_eq!(taps, 3);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The longest way back there is: straight after the tap the link is gone again, for nearly as long as the host keeps the seat, and then the host stays in its
+/// pause for a minute more. It is the same game, and it is theirs.
+#[test]
+fn whoever_is_away_again_after_the_tap_keeps_the_night() {
+    for (k, away) in [5.0, 9.5].into_iter().enumerate() {
+        let mut t = Table::new(41_491 + k as u16, 11, 1, true);
+        t.until(|t| t.ticks() >= 296 * TICK_HZ || t.over());
+        assert!(!t.over(), "the night is lost already");
+        t.host.0.pause();
+        t.until(|t| t.phase() == Phase::Paused { by: 0 });
+        let (seeds, played) = (t.seeds(), t.playing);
+        t.dt.set(0.016);
+        t.relay.up = false;
+        t.until(|t| matches!(t.phase(), Phase::Waiting { seat: 0, left } if left < 2.97));
+        (t.relay.up, t.relay.held) = (true, Some(Vec::new()));
+        t.until(|t| t.phase() == Phase::Interrupted);
+        t.shown.clear();
+        // The word that the game stands in a pause never gets here on this link.
+        lets_go_in_the_gap(&mut t, Some(u32::MAX), true);
+        t.dt.set(DT);
+        t.relay.up = false;
+        let from = t.n;
+        t.until(|t| (t.n - from) as f32 * DT >= away - 1.6);
+        t.relay.up = true;
+        t.until(|t| {
+            assert!(t.n - from < 15 * TICK_HZ, "not let in: {:?}", t.shown);
+            t.phase() == Phase::Paused { by: 0 }
+        });
+        let aside = (t.n - from) as f32 * DT + 1.6;
+        (0..60 * TICK_HZ).for_each(|_| t.step());
+        t.host.0.resume();
+        t.until(|t| matches!(t.phase(), Phase::Resuming(left) if left < 0.2));
+        t.relay.up = false;
+        t.until(Table::over);
+        t.relay.up = true;
+        t.until(|t| t.phase() == Phase::Results);
+        (0..60).for_each(|_| t.step());
+        let (won, kept) = (t.won(), t.on_disk());
+        println!(
+            "away again for {away} s, {aside:.1} s in the room, shown {:?}: {won:?} won, {kept:?} kept",
+            t.shown
+        );
+        assert_eq!((t.playing, t.seeds()), (played, seeds));
+        assert!(won.0 != 0);
+        assert_eq!(kept, won);
+    }
+}
+
+/// The phone gives up a game and goes back to the room, is out of touch once more, and the others are in the next game when it is back: no countdown, no
+/// play, only pauses and its results. The host has picked nothing, or the same place or mode again, before this phone was out of touch or after.
+/// WITH A SEED FROM THE COMMAND LINE THE TWO GAMES CANNOT BE TOLD APART, and it is given the results of the second.
+#[test]
+fn the_next_game_is_another_one_even_if_the_same_was_picked_again() {
+    let mut wrong = Vec::new();
+    let place = Some(true);
+    let mode = Some(false);
+    for (k, (picks, unseen, fixed)) in [
+        (None, false, None),
+        (place, false, None),
+        (mode, false, None),
+        (place, true, None),
+        (mode, true, None),
+        (place, false, Some(11)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut t = Table::new(41_471 + k as u16, 11, 1, false);
+        t.until(|t| t.ticks() >= 10 * TICK_HZ);
+        let before = t.seeds();
+        t.relay.up = false;
+        t.until(|t| t.phase() == Phase::Interrupted);
+        assert!(!t.over() && t.playing > 500);
+        t.until(Table::over);
+        t.relay.up = true;
+        t.host.0.play_again();
+        let pick = |t: &mut Table, now: bool| {
+            if let (Some(by_place), true) = (picks, now) {
+                let same = picks_the_same(t.host.0.view(), fixed, by_place);
+                t.host.0.set_config(same);
+            }
+        };
+        pick(&mut t, !unseen);
+        t.g.run.as_mut().unwrap().play_again();
+        t.until(|t| t.phase() == Phase::Lobby && t.host.0.view().seats.len() == 3);
+        (t.playing, t.n) = (0, 0);
+        t.shown.clear();
+        t.g.run.as_mut().unwrap().set_ready(true);
+        t.host.0.set_ready(true);
+        (0..20).for_each(|_| t.step());
+        // The last one is ready, and this phone hears nothing of what comes of it.
+        t.relay.up = false;
+        pick(&mut t, unseen);
+        t.others[0].0.play_again();
+        t.others[0].0.set_ready(true);
+        t.until(|t| t.host.0.view().phase == Phase::Playing);
+        t.host.0.pause();
+        t.relay.up = true;
+        t.until(|t| t.phase() == Phase::Paused { by: 0 });
+        let aside = t.n as f32 * DT;
+        t.host.0.resume();
+        while t.misses(8.0) {}
+        t.until(|t| t.phase() == Phase::Results);
+        (0..60).for_each(|_| t.step());
+        let (won, kept, seeds) = (t.won(), t.on_disk(), t.seeds());
+        let what = format!(
+            "picked by place {picks:?}, unseen {unseen}, fixed {fixed:?}: seed {} then {}, {aside:.1} s in the room; {won:?} won, {kept:?} kept",
+            before.1, seeds.1
+        );
+        println!("{what}; shown {:?}", t.shown);
+        assert_eq!(t.playing, 0, "it was in the next game");
+        assert!(!t.shown.iter().any(|s| s == "Countdown" || s == "Playing"));
+        assert!(won.1 > 0 && seeds.0 == seeds.1);
+        let same = fixed.is_some();
+        if (seeds.1 == before.1) != same || kept != if same { won } else { (0, 0) } {
+            wrong.push(what);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What the host picks is told with a new seed, or the next game would be the last one over again. One from the command line is meant to repeat.
+#[test]
+fn a_choice_is_told_with_a_new_seed() {
+    let mut t = Table::open(41_481, 11, 0, false);
+    t.step();
+    let view = t.host.0.view().clone();
+    assert_eq!((view.config.seed, view.config.place), (11, Place::Fair));
+    let mut seen = vec![11];
+    for by_place in [true, false, true, false] {
+        let told = picks_the_same(&view, None, by_place);
+        println!("by place {by_place}: {} before, {} told", 11, told.seed);
+        assert!(!seen.contains(&told.seed), "by place {by_place}");
+        seen.push(told.seed);
+        let same = RunConfig {
+            seed: view.config.seed,
+            ..told
+        };
+        assert_eq!(same, view.config, "nothing else is changed by it");
+        assert_eq!(picks_the_same(&view, Some(11), by_place).seed, 11);
+    }
 }
 
 /// The phone was in one game and gave it up. It goes along to the next one, misses every stretch of play there and is back for the results: having been

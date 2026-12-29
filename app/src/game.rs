@@ -200,12 +200,20 @@ struct Ended {
     lanterns: [u8; 4],
 }
 
+/// Seconds for which a game that was given up may still come back: as long as it takes to notice that the link is gone once more and to look for the host,
+/// and a little to spare.
+const LET_IN: f32 = 15.0;
+
 /// What this phone knows by itself of a game somebody else runs: that it was in it, where, and what it was told at the end. The host is believed. How
 /// long this phone was in the game is not held against it, as whoever was out of touch would lose what they have won: so a host that is not honest can give
 /// its guests a whole night after a moment, and in Endless anything.
 struct Shared {
-    /// Where and how it is played, as it was told when the game began.
+    /// Where and how it is played, and its seed, as it was told when the game began.
     config: RunConfig,
+    /// Where this phone sits. Nobody moves during a game.
+    seat: u8,
+    /// Seconds in the room, or on the way there, since this phone has given up the game. `None`: it has not.
+    given_up: Option<f32>,
     /// What may be kept of the host's figures. They count as they are when the game is over; whatever is said after that changes nothing.
     end: Option<Score>,
     /// It is in the records.
@@ -213,12 +221,20 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(config: RunConfig) -> Shared {
+    fn new(view: &View) -> Shared {
         Shared {
-            config,
+            config: view.config,
+            seat: view.me,
+            given_up: None,
             end: None,
             kept: false,
         }
+    }
+
+    /// Whether this can still be that game. Players come and go, so their number says nothing.
+    fn is_that(&self, view: &View) -> bool {
+        let of = |c: &RunConfig| (c.seed, c.place, c.scenario);
+        self.seat == view.me && of(&self.config) == of(&view.config)
     }
 }
 
@@ -400,13 +416,18 @@ impl Game {
         }
     }
 
-    pub fn config(&self, players: u8) -> RunConfig {
-        let seed = self.opts.seed.unwrap_or_else(|| {
+    /// A new one each time, unless the command line has fixed it.
+    fn seed(&self) -> u64 {
+        self.opts.seed.unwrap_or_else(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos() as u64)
                 .unwrap_or(1)
-        });
+        })
+    }
+
+    pub fn config(&self, players: u8) -> RunConfig {
+        let seed = self.seed();
         let s = &self.save.settings;
         let place = self.chosen();
         let scenario = if self.opts.tryout {
@@ -624,7 +645,7 @@ impl Game {
             r.update(dt, PlayerInput::default());
             r.drain_events();
         }
-        self.follow_shared();
+        self.follow_shared(dt);
         self.pause_if_playing();
         self.poll_host(dt);
         true
@@ -778,6 +799,7 @@ impl Game {
         };
         self.browser = None;
         self.practice = false;
+        self.shared = None;
         self.run = Some(run);
     }
 
@@ -884,8 +906,11 @@ impl Game {
                 .opts
                 .scenario
                 .unwrap_or_else(|| self.save.scenario(place));
+            // Whatever is picked, and be it the same again: the next game is another one, for those who join as well.
+            let seed = self.seed();
             if let Some(r) = &mut self.run {
                 let config = RunConfig {
+                    seed,
                     place,
                     scenario,
                     ..r.view().config
@@ -1012,8 +1037,10 @@ impl Game {
                     .opts
                     .scenario
                     .unwrap_or_else(|| self.save.scenario(place));
+                let seed = self.seed();
                 if let Some(r) = &mut self.run {
                     let config = RunConfig {
+                        seed,
                         scenario,
                         ..r.view().config
                     };
@@ -1271,38 +1298,54 @@ impl Game {
         if let Some(pulse) = felt {
             self.vibrate(pulse);
         }
-        self.follow_shared();
+        self.follow_shared(self.real_dt);
         self.mood_and_records();
         self.light_lanterns();
         self.events(&events, me, balance_before);
     }
 
-    fn follow_shared(&mut self) {
+    fn follow_shared(&mut self, dt: f32) {
         let Some(view) = self.run.as_ref().map(|r| r.view()).filter(|v| v.me != 0) else {
             self.shared = None;
             return;
         };
-        let (phase, score) = (view.phase, view.world.score);
-        match phase {
+        // Whatever else is said of the game here, even for a moment: it is another one, or the host has chosen for the next.
+        self.shared = self.shared.take().filter(|s| s.is_that(view));
+        match view.phase {
             Phase::Playing => {
                 // Nothing else begins a game.
                 let on = self.shared.take().filter(|s| s.end.is_none());
-                self.shared = Some(on.unwrap_or(Shared::new(view.config)));
+                let s = self.shared.insert(on.unwrap_or(Shared::new(view)));
+                s.given_up = None;
             }
-            // Still the same game, after an interruption as well: this phone may have given up just before it was let in again. Nobody is in another
-            // one without having been in the room, or on the way there, in between.
-            Phase::Waiting { .. }
-            | Phase::Paused { .. }
-            | Phase::Resuming(_)
-            | Phase::Interrupted => {}
-            Phase::Results => {
+            // Still the same game, after an interruption as well: this phone may have given up just before it was let in again.
+            Phase::Waiting { .. } | Phase::Paused { .. } | Phase::Resuming(_) => {
                 if let Some(s) = &mut self.shared {
-                    s.end.get_or_insert(score.possible(s.config.scenario));
+                    s.given_up = None;
                 }
             }
-            Phase::Lobby | Phase::Connecting | Phase::Countdown(_) | Phase::Closed(_) => {
-                self.shared = None
+            Phase::Interrupted => {
+                if let Some(s) = &mut self.shared {
+                    s.given_up = Some(0.0);
+                }
             }
+            Phase::Results => {
+                if let Some(s) = &mut self.shared {
+                    s.end
+                        .get_or_insert(view.world.score.possible(s.config.scenario));
+                    s.given_up = None;
+                }
+            }
+            // Whoever has given up may be let in again and tap "Back to the room" before they are told that the game goes on. So it is only put aside,
+            // and not for long.
+            Phase::Lobby | Phase::Connecting => {
+                self.shared = self.shared.take().and_then(|mut s| {
+                    let aside = s.given_up? + dt;
+                    s.given_up = Some(aside);
+                    (aside <= LET_IN).then_some(s)
+                });
+            }
+            Phase::Countdown(_) | Phase::Closed(_) => self.shared = None,
         }
     }
 
@@ -1979,7 +2022,7 @@ mod tests {
             self.seen.borrow_mut().phase = Some(phase);
             let run = self.g.run.as_mut().unwrap();
             run.update(dt, PlayerInput::default());
-            self.g.follow_shared();
+            self.g.follow_shared(dt);
             self.g.mood_and_records();
         }
         fn starts(&mut self) {
@@ -2146,7 +2189,7 @@ mod tests {
             j.ends(NIGHT + 900, 12, End::Bell);
             assert_eq!(j.g.save, fresh, "{scenario:?} is written down once");
         }
-        // Another place or another way to play, named in the middle of it.
+        // Another place or another way to play, named in the middle of it: from then on it is that game, and there is nothing for the one before.
         let mut j = Joined::new(Scenario::Night);
         j.starts();
         j.pass(Phase::Playing, 200, 1.0);
@@ -2158,8 +2201,8 @@ mod tests {
         j.g.run.as_mut().unwrap().set_config(other);
         j.pass(Phase::Playing, 100, 1.0);
         j.ends(NIGHT, 7, End::Bell);
-        assert_eq!(j.kept(), (0b111, 3280, 0, 0));
-        assert_eq!(j.g.save.best(Place::Bath), Best::default());
+        assert_eq!(j.kept(), (0, 0, 0, 0));
+        assert_eq!(j.g.save.best(Place::Bath).time, 300);
     }
 
     /// Whatever is on the way: any number of nights with somebody honest in them, and not one lantern is lost. The host pauses, its messages come late, the
@@ -2326,7 +2369,8 @@ mod tests {
     }
 
     /// A phone that has waited as long as it may gives up by itself. The bell may ring for it all the same, and it may be let in again after all: that is
-    /// still the game it was in. After the room, or on the way there, it is another one.
+    /// still the game it was in, even if the room was on the screen for a moment. It is not after a countdown or too long in the room, or once anything else
+    /// was said of the game, though it be taken back.
     #[test]
     fn a_game_that_was_given_up_and_goes_on_is_still_the_same() {
         let nothing = game(None).save;
@@ -2352,10 +2396,133 @@ mod tests {
                 let more = [phase, away, Phase::Interrupted, phase, away];
                 assert_eq!(kept(scenario, &more).kept(), all, "{phase:?}");
             }
-            for between in [Phase::Lobby, Phase::Connecting, Phase::Countdown(1.0)] {
-                for phase in resting().into_iter().chain([away, Phase::Interrupted]) {
-                    let j = kept(scenario, &[between, phase]);
+            for phase in resting().into_iter().chain([away, Phase::Interrupted]) {
+                for between in [Phase::Lobby, Phase::Connecting] {
+                    // Three seconds each time, and never more than fifteen at once.
+                    for more in [
+                        &[between, phase][..],
+                        &[between, Phase::Connecting, Phase::Lobby, phase],
+                        &[between, phase, Phase::Interrupted, between, phase],
+                    ] {
+                        assert_eq!(kept(scenario, more).kept(), all, "{more:?}");
+                    }
+                    let j = kept(scenario, &[between, Phase::Countdown(1.0), phase]);
                     assert_eq!(j.g.save, nothing, "{between:?}, {phase:?}");
+                    let long = [&[between; 6][..], &[phase]].concat();
+                    assert_eq!(kept(scenario, &long).g.save, nothing, "{long:?}");
+                    // The room without having given up is the end of it.
+                    let j = kept(scenario, &[phase, between, phase]);
+                    let gave_up = phase == Phase::Interrupted;
+                    assert_eq!(j.g.save != nothing, gave_up, "{between:?}, {phase:?}");
+                }
+                let j = kept(scenario, &[Phase::Countdown(1.0), phase]);
+                assert_eq!(j.g.save, nothing, "{phase:?}");
+            }
+        }
+    }
+
+    /// Fifteen seconds in the room after giving up, by the clock and not by the picture, with the save read again. They are counted nowhere else: neither how
+    /// long the phone was in the game nor how long a pause or an interruption lasts.
+    #[test]
+    fn a_game_that_was_given_up_is_kept_aside_for_fifteen_seconds() {
+        for (k, (seconds, dt, kept)) in [
+            (14.0, 0.016, true),
+            (16.0, 0.016, false),
+            (14.0, 0.5, true),
+            (16.0, 0.5, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for between in [Phase::Lobby, Phase::Connecting] {
+                let name = format!("severending-aside-{}-{k}", std::process::id());
+                let dir = std::env::temp_dir().join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                let mut j = Joined::new(Scenario::Night);
+                j.g.save = Save::load(&dir);
+                j.g.data_dir = Some(dir.clone());
+                j.starts();
+                // One second in the game, and an hour of all that is not the room.
+                j.pass(Phase::Playing, 1, 1.0);
+                j.pass(Phase::Paused { by: 0 }, 1200, 1.0);
+                j.pass(Phase::Waiting { seat: 0, left: 5.0 }, 1200, 1.0);
+                j.pass(Phase::Interrupted, 1200, 1.0);
+                j.pass(between, (seconds / dt) as u32, dt);
+                j.pass(Phase::Paused { by: 0 }, 1200, 1.0);
+                j.ends(NIGHT, 7, End::Bell);
+                let save = Save::load(&dir);
+                let found = (save.lanterns_at(PLACE), save.best(Place::Fair).night);
+                std::fs::remove_dir_all(&dir).unwrap();
+                println!("{seconds} s of {between:?} in pictures of {dt} s: {found:?} on the disk");
+                let all = if kept { (0b111, 3280) } else { (0, 0) };
+                assert_eq!(found, all, "{seconds} s, {dt}, {between:?}");
+            }
+        }
+    }
+
+    /// Whatever is changed of the game, before the room, in it or after it, it is another one. For a single picture is enough.
+    #[test]
+    fn a_game_that_is_said_to_be_another_is_another() {
+        type Change = fn(&mut View);
+        let changes: [(&str, Change, bool); 5] = [
+            ("the seed", |v| v.config.seed ^= 1, false),
+            ("the place", |v| v.config.place = Place::Bath, false),
+            ("the kind", |v| v.config.scenario = Scenario::Run, false),
+            ("the seat", |v| v.me = 2, false),
+            ("how many there are", |v| v.config.players = 4, true),
+        ];
+        let paused = Phase::Paused { by: 0 };
+        let way = [Phase::Interrupted, Phase::Lobby, Phase::Connecting, paused];
+        for (what, change, same) in changes {
+            for at in 0..way.len() {
+                for back in [false, true] {
+                    let mut j = Joined::new(Scenario::Night);
+                    j.starts();
+                    j.pass(Phase::Playing, 299, 1.0);
+                    let before = j.seen.clone();
+                    for (n, &phase) in way.iter().enumerate() {
+                        j.pass(phase, 1, 0.016);
+                        if n == at {
+                            let seen = before.clone();
+                            let old = j.g.run.as_ref().unwrap().view().clone();
+                            let mut view = old.clone();
+                            change(&mut view);
+                            j.g.run = Some(Box::new(Fake {
+                                view,
+                                seen: seen.clone(),
+                            }));
+                            j.pass(phase, 1, 0.016);
+                            if back {
+                                j.g.run = Some(Box::new(Fake { view: old, seen }));
+                            }
+                        }
+                    }
+                    j.ends(NIGHT, 7, End::Bell);
+                    let kept = j.g.save != game(None).save;
+                    assert_eq!(kept, same, "{what}, {:?}, taken back {back}", way[at]);
+                }
+            }
+        }
+    }
+
+    /// The host picks a place or a mode, the same as before or another: the session is told a new seed each time. One from the command line stays.
+    #[test]
+    fn every_choice_of_the_host_makes_the_next_game_another_one() {
+        for fixed in [None, Some(5)] {
+            let (mut g, seen) = co_op(Phase::Lobby);
+            g.opts.seed = fixed;
+            let mut seeds = vec![g.run.as_ref().unwrap().view().config.seed];
+            for _ in 0..3 {
+                for cmd in [Cmd::ChoosePlace(Place::Fair), Cmd::Mode(false)] {
+                    g.choosing = matches!(cmd, Cmd::ChoosePlace(_));
+                    g.perform(cmd.clone());
+                    let told = seen.borrow_mut().config.take().expect("the room was told");
+                    assert_eq!((told.place, told.scenario), (Place::Fair, Scenario::Night));
+                    match fixed {
+                        Some(seed) => assert_eq!(told.seed, seed),
+                        None => assert!(!seeds.contains(&told.seed), "{cmd:?}"),
+                    }
+                    seeds.push(told.seed);
                 }
             }
         }
@@ -2414,9 +2581,19 @@ mod tests {
             let mut dice = sev_sim::rng::Rng::new(seed);
             let scenario = [Scenario::Night, Scenario::Run][dice.below(2)];
             let mut j = Joined::new(scenario);
-            // Whether this phone is in a game, and whether it has had the results of one.
-            let (mut game, mut counts) = (false, false);
+            // Whether this phone is in a game, whether it has had the results of one, and for how long it has been in the room since it gave up.
+            let (mut game, mut counts, mut aside) = (false, false, None);
             for _ in 0..12 {
+                if dice.below(6) == 0 {
+                    // The host has chosen for the next one.
+                    let run = j.g.run.as_mut().unwrap();
+                    let config = RunConfig {
+                        seed: dice.below(1 << 30) as u64 + 100,
+                        ..run.view().config
+                    };
+                    run.set_config(config);
+                    game = false;
+                }
                 let phase = match dice.below(11) {
                     0 | 1 => Phase::Lobby,
                     2 | 3 => Phase::Countdown(1.0),
@@ -2437,8 +2614,17 @@ mod tests {
                 match phase {
                     Phase::Playing => game = true,
                     Phase::Results => counts |= game,
-                    Phase::Lobby | Phase::Countdown(_) => game = false,
+                    Phase::Lobby => {
+                        aside = aside.map(|s| s + 3).filter(|s| *s <= 15);
+                        game &= aside.is_some();
+                    }
+                    Phase::Countdown(_) => game = false,
                     _ => {}
+                }
+                match phase {
+                    Phase::Interrupted => aside = Some(0),
+                    Phase::Lobby => {}
+                    _ => aside = None,
                 }
             }
             if !counts {
