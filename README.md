@@ -146,8 +146,10 @@ why `the_stress_scene_is_cheap` fails. Results are in `docs/measurements`.
   the same game goes on within fifteen seconds. If your phone lost touch just before every stretch of play and was only back for the
   results, nothing is kept.
 - Whoever opens the room gets a new night with every choice of place or mode, even if they pick the same again. Only `--seed` on the
-  command line repeats a night. Then the others cannot tell two games apart: whoever gave up the first and is let into the second may
-  keep the results of the second without having played in it.
+  command line repeats a night. If the same seed, place and mode come twice, a phone that joined cannot tell the two games apart.
+  Whoever gave up the first and is let into the second may then keep the results of the second without having played in it. And if
+  the app was in the background for the countdown of the second, a new best there may not be kept.
+- What you win in somebody else's room is lost if your phone does not hear how that game ended before the next one is over.
 - Everybody in a shared game needs the same version. After an update, all players have to update before they can play together
   again.
 

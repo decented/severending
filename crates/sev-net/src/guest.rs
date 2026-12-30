@@ -140,6 +140,8 @@ pub struct Joined {
     unread: Option<(u32, Vec<Event>)>,
     /// What this frame has brought of a snapshot, if anything: the own samurai goes by it once all that is here has been read.
     news: bool,
+    /// The world of another run has come, but not yet the word of how far that run is. Until then the settings and the stage are those of the one before.
+    another: bool,
     truth: Option<Truth>,
     /// How long the host has been saying that it cannot hear us.
     unheard: f32,
@@ -206,6 +208,7 @@ impl Joined {
             events_read: 0,
             unread: None,
             news: false,
+            another: false,
             truth: None,
             unheard: 0.0,
             gave_up: false,
@@ -565,6 +568,7 @@ impl Joined {
         if reset && !back {
             // Another run, whether from its beginning or not.
             (self.told, self.broke) = (Told::default(), false);
+            self.another = true;
         }
         self.news = true;
         let Some(Globals {
@@ -664,6 +668,13 @@ impl Joined {
                 tick,
                 agreed,
             } => {
+                // The settings change with the stage, neither before nor after it: whoever missed all of a run would see its results as those of the run
+                // before, or that run as if they were in it. The host tells its settings before it sends a world.
+                let another = std::mem::take(&mut self.another);
+                if another {
+                    self.config = self.next;
+                    self.predictor.set_place(self.config.place);
+                }
                 self.agreed = agreed;
                 self.ending = None;
                 self.unheard = 0.0;
@@ -682,8 +693,8 @@ impl Joined {
                     _ => self.predictor.stop(),
                 }
                 self.stage = match stage {
-                    // The other players are still being shown a moment ago: let them get to the end first.
-                    Stage::Results if self.stage == Stage::Playing => {
+                    // The other players are still being shown a moment ago: let them get to the end first. Not if this phone was playing in another run.
+                    Stage::Results if self.stage == Stage::Playing && !another => {
                         self.ending = Some(Ending {
                             tick,
                             by: self.now + 1.0,

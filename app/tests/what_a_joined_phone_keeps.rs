@@ -29,6 +29,40 @@ struct Relay {
     host: SocketAddr,
     up: bool,
     held: Option<Vec<Vec<u8>>>,
+    /// What carries the phone's "again" does not get through, and how often that was so.
+    no_again: bool,
+    dropped: u32,
+    /// Nor does what carries the first word from now on that begins like this, and nothing else is held up by that. Which one it is: the connection and the
+    /// number of the message.
+    no_word: Option<&'static [u8]>,
+    word: Option<(Vec<u8>, u16)>,
+    dropped_words: u32,
+    /// What the host said meanwhile and what got through.
+    passed: u32,
+}
+
+/// "Again" from a phone, and "the game goes on" from the host, as they are written.
+const AGAIN: &[u8] = &[0, 4];
+const MOVES: &[u8] = &[0, 2, 2];
+
+/// The messages in a packet that are sent until they are confirmed, by number.
+fn messages(packet: &[u8]) -> Vec<(u16, &[u8])> {
+    let mut found = Vec::new();
+    let (Some(&flags), Some(mut rest)) = (packet.get(15), packet.get(16..)) else {
+        return found;
+    };
+    for _ in 0..flags & 31 {
+        let Some((head, after)) = rest.split_at_checked(4) else {
+            break;
+        };
+        let len = u16::from_le_bytes([head[2], head[3]]) as usize;
+        let Some((message, after)) = after.split_at_checked(len) else {
+            break;
+        };
+        found.push((u16::from_le_bytes([head[0], head[1]]), message));
+        rest = after;
+    }
+    found
 }
 
 impl Relay {
@@ -45,23 +79,46 @@ impl Relay {
             host,
             up: true,
             held: None,
+            no_again: false,
+            dropped: 0,
+            no_word: None,
+            word: None,
+            dropped_words: 0,
+            passed: 0,
         }
     }
     fn pump(&mut self) {
         let mut b = [0; 2048];
         while let Ok((n, from)) = self.near.recv_from(&mut b) {
             self.phone = Some(from);
-            if self.up {
+            let lost = self.no_again && messages(&b[..n]).iter().any(|m| m.1 == AGAIN);
+            self.dropped += lost as u32;
+            if self.up && !lost {
                 let _ = self.far.send_to(&b[..n], self.host);
             }
         }
         while let Ok((n, _)) = self.far.recv_from(&mut b) {
             if let Some(held) = &mut self.held {
                 held.push(b[..n].to_vec());
+            } else if self.up && self.is_the_word(&b[..n]) {
+                self.dropped_words += 1;
             } else if let (true, Some(to)) = (self.up, self.phone) {
                 let _ = self.near.send_to(&b[..n], to);
+                self.passed += self.no_word.is_some() as u32;
             }
         }
+    }
+    fn is_the_word(&mut self, packet: &[u8]) -> bool {
+        let Some(begins) = self.no_word else {
+            return false;
+        };
+        let (words, of) = (messages(packet), &packet[2..6]);
+        if self.word.is_none() {
+            let word = words.iter().find(|m| m.1.starts_with(begins));
+            self.word = word.map(|m| (of.to_vec(), m.0));
+        }
+        let it = self.word.as_ref();
+        it.is_some_and(|(from, n)| from == of && words.iter().any(|m| m.0 == *n))
     }
     fn let_go(&mut self) {
         for words in self.held.take().unwrap() {
@@ -86,10 +143,15 @@ struct Joined {
     view: View,
     lie: Rc<Cell<Option<Score>>>,
     dt: Rc<Cell<f32>>,
+    /// Whoever holds it has put it down.
+    idle: Rc<Cell<bool>>,
 }
 
 impl Run for Joined {
     fn update(&mut self, _: f32, _: PlayerInput) {
+        if self.idle.get() {
+            self.seat.1 = None;
+        }
         self.seat.step(self.dt.get());
         self.view = self.seat.0.view().clone();
         if let Some(score) = self.lie.get() {
@@ -108,8 +170,12 @@ impl Run for Joined {
         self.seat.0.set_ready(ready);
     }
     fn start_now(&mut self) {}
-    fn pause(&mut self) {}
-    fn resume(&mut self) {}
+    fn pause(&mut self) {
+        self.seat.0.pause();
+    }
+    fn resume(&mut self) {
+        self.seat.0.resume();
+    }
     fn play_again(&mut self) {
         self.seat.0.play_again();
     }
@@ -134,6 +200,9 @@ struct Table {
     lie: Rc<Cell<Option<Score>>>,
     /// Seconds from one picture to the next on the phone.
     dt: Rc<Cell<f32>>,
+    idle: Rc<Cell<bool>>,
+    /// The app is behind something else: it draws nothing and only keeps in touch.
+    hidden: bool,
     /// How large the picture is drawn, in pixels to a point.
     ppp: f32,
     /// Pictures in which the phone was in the running game.
@@ -174,11 +243,13 @@ impl Table {
         let (desktop, silent) = (Box::new(Desktop), Audio::silent());
         let mut g = Game::new(opts, Some(dir.clone()), &models, desktop, silent);
         let (lie, dt) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(DT)));
+        let idle = Rc::new(Cell::new(false));
         g.run = Some(Box::new(Joined {
             view: session.view().clone(),
             seat: Seat(session, bot()),
             lie: lie.clone(),
             dt: dt.clone(),
+            idle: idle.clone(),
         }));
         let join = |_| Seat(Session::join_wifi(person("Otter"), &Room::at(addr)), bot());
         Table {
@@ -189,6 +260,8 @@ impl Table {
             dir,
             lie,
             dt,
+            idle,
+            hidden: false,
             ppp: 1.0,
             playing: 0,
             shown: Vec::new(),
@@ -214,14 +287,18 @@ impl Table {
             s.0.drain_events();
         }
         self.relay.pump();
-        let (_, ppp) = self.g.frame(&FrameIn {
-            dt: self.dt.get(),
-            size_px: (2400, 1080),
-            native_ppp: 2.625,
-            mm_per_px: 0.06,
-            insets: Insets::default(),
-        });
-        self.ppp = ppp;
+        if self.hidden {
+            assert!(self.g.background_tick(self.dt.get()));
+        } else {
+            let (_, ppp) = self.g.frame(&FrameIn {
+                dt: self.dt.get(),
+                size_px: (2400, 1080),
+                native_ppp: 2.625,
+                mm_per_px: 0.06,
+                insets: Insets::default(),
+            });
+            self.ppp = ppp;
+        }
         self.relay.pump();
         std::thread::sleep(Duration::from_micros(200));
         self.playing += (self.phase() == Phase::Playing) as u32;
@@ -518,6 +595,130 @@ fn a_tap_on_back_to_the_room_as_the_game_comes_back_costs_nothing() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A phone that gave up just before the bell, is let in again as the others are about to go on, and has its "Back to the room" tapped in that moment. The host
+/// does not hear of that before the night is over. With `no_word` the phone does not hear that either, nor anything said after it.
+fn tapped_and_not_heard(port: u16, no_word: Option<&'static [u8]>) -> Table {
+    let mut t = Table::new(port, 11, 1, true);
+    t.until(|t| t.ticks() >= 300 * TICK_HZ - 18 || t.over());
+    assert!(!t.over(), "the night is lost already");
+    t.host.0.pause();
+    t.until(|t| t.phase() == Phase::Paused { by: 0 });
+    t.dt.set(0.016);
+    t.relay.up = false;
+    // The others are about to go on as this phone gives up.
+    t.until(|t| matches!(t.phase(), Phase::Waiting { seat: 0, left } if left < 2.65));
+    t.host.0.resume();
+    t.until(|t| matches!(t.phase(), Phase::Waiting { seat: 0, left } if left < 0.6));
+    (t.relay.up, t.relay.held) = (true, Some(Vec::new()));
+    t.until(|t| t.phase() == Phase::Interrupted);
+    assert!(!t.over());
+    t.shown.clear();
+    (t.relay.no_again, t.relay.no_word) = (true, no_word);
+    lets_go_in_the_gap(&mut t, Some(3), true);
+    t.dt.set(DT);
+    t.until(Table::over);
+    assert!(t.relay.dropped > 0);
+    t
+}
+
+/// Now it is heard. The others want Endless there, and nobody touches this phone.
+fn the_others_go_on(t: &mut Table) {
+    t.relay.no_again = false;
+    (t.host.1, t.others[0].1) = (None, None);
+    t.idle.set(true);
+    (0..60).for_each(|_| t.step());
+    t.host.0.play_again();
+    t.host.0.set_config(RunConfig {
+        scenario: Scenario::Run,
+        seed: 77,
+        ..t.host.0.view().config
+    });
+    t.shown.clear();
+    t.others[0].0.play_again();
+    t.until(|t| t.host.0.view().phase == Phase::Playing);
+}
+
+/// A phone that was let in again just before the bell, and whose "Back to the room" is heard only when the night is over, is taken along into the next game
+/// without a word from its player. That is Endless, and the app is behind something else for the countdown. The best they reach there is written down, as it
+/// is with the countdown seen.
+#[test]
+fn the_best_of_the_next_game_is_kept_even_if_its_countdown_was_not_seen() {
+    let mut wrong = Vec::new();
+    for (k, hidden) in [false, true].into_iter().enumerate() {
+        let mut t = tapped_and_not_heard(41_495 + k as u16, None);
+        t.until(|t| t.phase() == Phase::Results);
+        let way = ["Interrupted", "Lobby", "Resuming", "Playing", "Results"];
+        assert_eq!(t.shown, way);
+        assert_eq!(t.on_disk(), t.won());
+        t.hidden = hidden;
+        the_others_go_on(&mut t);
+        if hidden {
+            t.until(|t| matches!(t.phase(), Phase::Paused { by } if by != 0));
+            t.hidden = false;
+            t.g.foreground();
+            (0..30).for_each(|_| t.step());
+            t.g.run.as_mut().unwrap().resume();
+        }
+        t.until(|t| t.phase() == Phase::Playing);
+        t.until(|t| t.over() && t.phase() == Phase::Results);
+        (0..60).for_each(|_| t.step());
+        assert_eq!(t.seeds(), (77, 77));
+        let best = Save::load(&t.dir).best(Place::Fair);
+        let won = (t.ticks() / TICK_HZ, t.won().1);
+        let what = format!(
+            "hidden {hidden}, shown {:?}: {won:?} reached, {:?} kept",
+            t.shown,
+            (best.time, best.score)
+        );
+        println!("{what}");
+        assert!(won.1 > 0);
+        if (best.time, best.score) != won {
+            wrong.push(what);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The same, but the word that the night goes on is held up until the next game is over, while everything else gets through. So the phone hears neither how the
+/// night ended nor that another game is played, and is back for the results of that. It was never in it: nothing of it may be written down, neither as a
+/// night nor as Endless.
+#[test]
+fn the_result_of_a_game_that_was_missed_is_not_that_of_the_night_before() {
+    let mut t = tapped_and_not_heard(41_498, Some(MOVES));
+    assert_eq!(t.shown, ["Interrupted", "Lobby", "Resuming"]);
+    let night = t.seeds();
+    assert_eq!(night.0, night.1);
+    let fresh = Save::load(&t.dir);
+    the_others_go_on(&mut t);
+    t.until(Table::over);
+    assert!(t.relay.dropped_words > 0 && t.relay.passed > 0);
+    // Had the link gone meanwhile, it would have heard of the next game.
+    assert_eq!(t.shown, ["Resuming"]);
+    t.relay.up = false;
+    (0..120).for_each(|_| t.step());
+    (t.relay.up, t.relay.no_word) = (true, None);
+    t.until(|t| t.phase() == Phase::Results);
+    (0..90).for_each(|_| t.step());
+    let shown = t.g.run.as_ref().unwrap().view().world.score;
+    assert_eq!(shown, t.host.0.view().world.score);
+    assert!(t.over() && t.won().1 > 0);
+    assert_eq!(t.shown, ["Resuming", "Waiting", "Results"]);
+    let mut now = Save::load(&t.dir);
+    println!(
+        "{} dropped, {} passed, seeds {night:?}, then {:?}: {} points reached, {:?} and {:?} kept",
+        t.relay.dropped_words,
+        t.relay.passed,
+        t.seeds(),
+        t.won().1,
+        t.on_disk(),
+        now.best(Place::Fair)
+    );
+    // As long as nothing has been written, every opening makes up another name.
+    (now.name, now.crest) = (fresh.name.clone(), fresh.crest);
+    assert_eq!(now, fresh);
+    assert_eq!(t.seeds(), (77, 77));
+}
+
 /// The longest way back there is: straight after the tap the link is gone again, for nearly as long as the host keeps the seat, and then the host stays in its
 /// pause for a minute more. It is the same game, and it is theirs.
 #[test]
@@ -707,6 +908,7 @@ fn whoever_joins_at_the_results_keeps_nothing() {
         seat: Seat(session, None),
         lie: t.lie.clone(),
         dt: t.dt.clone(),
+        idle: t.idle.clone(),
     }));
     t.until(|t| {
         assert_eq!(t.phase(), Phase::Connecting);

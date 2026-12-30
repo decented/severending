@@ -1313,6 +1313,10 @@ impl Game {
         self.shared = self.shared.take().filter(|s| s.is_that(view));
         match view.phase {
             Phase::Playing => {
+                // Another game than the last: its results are still to come, even if its countdown was never seen here.
+                if self.shared.is_none() {
+                    self.ended = None;
+                }
                 // Nothing else begins a game.
                 let on = self.shared.take().filter(|s| s.end.is_none());
                 let s = self.shared.insert(on.unwrap_or(Shared::new(view)));
@@ -2552,6 +2556,74 @@ mod tests {
         again.ends(NIGHT, 12, End::Bell);
         assert_eq!(again.kept(), kept);
         assert_eq!(again.g.save, j.g.save);
+    }
+
+    /// Whoever has the results of one game on the screen is taken along into the next, and the app is behind something else until that is being played:
+    /// what they reach there is written down like any other, and read again from the disk. With the countdown seen, or missed altogether, it is the same.
+    #[test]
+    fn the_next_best_is_written_down_even_if_its_countdown_was_not_seen() {
+        for first in [Scenario::Night, Scenario::Run] {
+            for (k, way) in ["seen", "hidden", "missed"].into_iter().enumerate() {
+                let name = format!("severending-next-{}-{k}", std::process::id());
+                let dir = std::env::temp_dir().join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                let mut j = Joined::new(first);
+                j.g.save = Save::load(&dir);
+                j.g.data_dir = Some(dir.clone());
+                j.starts();
+                j.pass(Phase::Playing, 100, 1.0);
+                j.ends(6_000, 0, FELL);
+                let a = Save::load(&dir).best(Place::Fair);
+                let mut view = j.g.run.as_ref().unwrap().view().clone();
+                (view.config.scenario, view.config.seed) = (Scenario::Run, 77);
+                let seen = j.seen.clone();
+                j.g.run = Some(Box::new(Fake { view, seen }));
+                let hidden = |j: &mut Joined, phase| {
+                    j.seen.borrow_mut().phase = Some(phase);
+                    assert!(j.g.background_tick(0.1));
+                };
+                let counts = Phase::Countdown(0.5);
+                match way {
+                    "seen" => j.pass(counts, 5, 0.1),
+                    "hidden" => (0..5).for_each(|_| hidden(&mut j, counts)),
+                    _ => {}
+                }
+                if way != "seen" {
+                    hidden(&mut j, Phase::Playing);
+                    hidden(&mut j, Phase::Paused { by: 1 });
+                    j.g.foreground();
+                    j.pass(Phase::Paused { by: 1 }, 5, 0.1);
+                    j.pass(Phase::Resuming(1.0), 5, 0.1);
+                }
+                j.pass(Phase::Playing, 200, 1.0);
+                j.ends(12_000, 0, FELL);
+                let b = Save::load(&dir).best(Place::Fair);
+                std::fs::remove_dir_all(&dir).unwrap();
+                println!("{first:?}, then Endless with its countdown {way}: {a:?}, then {b:?}");
+                assert_eq!((b.time, b.score), (200, 2000), "{first:?}, {way}");
+                assert_eq!(b.night, a.night, "{first:?}, {way}");
+            }
+        }
+    }
+
+    /// Endless is written down once: not again if the same game is said to go on after its results, by way of a pause or not, and then to have ended better.
+    #[test]
+    fn endless_is_written_down_once_even_if_it_is_said_to_go_on() {
+        let paused = Phase::Paused { by: 0 };
+        for way in [&[][..], &[paused], &[paused, Phase::Resuming(1.0)]] {
+            let mut j = Joined::new(Scenario::Run);
+            j.starts();
+            j.pass(Phase::Playing, 100, 1.0);
+            j.ends(6_000, 3, FELL);
+            let kept = (0, 0, 100, 1120);
+            assert_eq!(j.kept(), kept);
+            for told in [6_000, 9_000] {
+                way.iter().for_each(|&phase| j.pass(phase, 3, 0.1));
+                j.pass(Phase::Playing, 50, 1.0);
+                j.ends(told, 3, FELL);
+                assert_eq!(j.kept(), kept, "{way:?}, {told}");
+            }
+        }
     }
 
     /// No night has more than twelve crossings or is longer than a night, however long it is said to have been.
