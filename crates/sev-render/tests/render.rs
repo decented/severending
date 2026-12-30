@@ -643,6 +643,7 @@ fn headless_frames_raise_no_validation_errors() {
                     flash: 0.5,
                     fade: 0.3,
                     dawn: 0.7,
+                    toll: 0.5,
                 };
                 draw(&device, &queue, &mut full, format, &busy);
                 busy.post = Post::default();
