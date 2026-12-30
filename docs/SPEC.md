@@ -122,6 +122,10 @@ the three routes whose entrance and exit each have fewer than 3 hazards within 3
 entrance is the end nearest the team. Every player must cross from entrance to exit in the window, once; not those whose phone is out of
 touch, and with three or four not those who are down.
 
+**Dawn.** A night's first arrival is a shuffler in its very first tick, by the nearest open gate, one behind the samurai counting as 4 m
+further. Until a zombie is on the screen, for 12 s at most, an arrow at its edge points to the nearest. The sky brightens over the last 30 s;
+at 300 s the rules stop, the sun is up within 2 s, every piece is ash within about 2 s, and the results come after 3.2 s.
+
 **Director.** First arrivals in a normal run: shuffler at 2 s, sprinter at 11 s, shuffler 22 s, sprinter 35 s, with jittered timing and
 entrances. Then one arrival every `max(2.2, 6.5 - seconds/45)` s, up to 3 at once after 120 s, weights
 shifting from shufflers to specialists. Decide every 15 s on the preceding 20 s of play exactly as the brief's table says, no repeat of a response

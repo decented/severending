@@ -11,15 +11,20 @@ description: |
   stuck in a lantern fair with zombies that cannot be killed. Every cut makes two
   problems out of one: the legs still kick and the arms still swing, and the
   Lobber picks up arms and hands and throws them at you. Last five minutes together, until
-  the temple bell. Play alone, with up to four phones on
+  dawn: then the sun comes up and every zombie crumbles to ash. Play alone, with up to four phones on
   the same Wi-Fi or hotspot, or with two over Bluetooth. No accounts, no internet,
   no ads.
 
   An early version, still being worked on. Wi-Fi play is not encrypted, so play on
   networks you trust. On a poor connection, a hit on a player who joined can come
   too late to dodge, a little more often than in 0.3.0, and thrown arms can jump
-  for a moment. Everybody in a shared game needs the same version, so all
+  for a moment. 0.5.0 can share a game with 0.4.0. Older versions cannot, so those
   players have to update.
+
+  New in 0.5.0: the first zombie comes at once, with an arrow to show you where,
+  and the clock counts down to dawn. We have tested 0.5.0 with simulated games on a
+  computer only: nobody has played it by hand yet, on a phone or with two real
+  devices together.
 
   Known faults: if your connection drops near the end of a shared game, a
   finished night can be lost for good, or its points kept without the lantern

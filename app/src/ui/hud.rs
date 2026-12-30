@@ -498,7 +498,8 @@ fn partner_marker(
 
 /// The nearest zombie at the start of a night, as long as none is on the screen: the gates are all a little way off.
 fn first_unseen(screen: Rect, cam: &Camera, view: &View, me: &Samurai) -> Option<glam::Vec2> {
-    let early = view.config.scenario == Scenario::Night && view.world.score.ticks < FIND_FIRST * TICK_HZ;
+    let early =
+        view.config.scenario == Scenario::Night && view.world.score.ticks < FIND_FIRST * TICK_HZ;
     if !early || view.world.over.is_some() || matches!(me.stance, Stance::Down { .. }) {
         return None;
     }
@@ -511,19 +512,37 @@ fn first_unseen(screen: Rect, cam: &Camera, view: &View, me: &Samurai) -> Option
         return None;
     }
     let far = |p: &&sev_sim::Piece| p.pos.distance_squared(me.pos);
-    whole().min_by(|a, b| far(a).total_cmp(&far(b))).map(|p| p.pos)
+    whole()
+        .min_by(|a, b| far(a).total_cmp(&far(b)))
+        .map(|p| p.pos)
 }
 
 /// An arrow at the edge of the screen towards somebody out of view, with how far they are. Returns what it takes up.
-fn way_to(ui: &Ui, cam: &Camera, me: &Samurai, to: glam::Vec2, r: f32, placed: &mut Vec<Pos2>) -> Rect {
+fn way_to(
+    ui: &Ui,
+    cam: &Camera,
+    me: &Samurai,
+    to: glam::Vec2,
+    r: f32,
+    placed: &mut Vec<Pos2>,
+) -> Rect {
     let mid = ui.screen.center();
     let (p, front) = ground(cam, ui.screen, to, 1.0);
     let d = if front { p - mid } else { mid - p };
-    let d = if d == egui::Vec2::ZERO { vec2(0.0, 1.0) } else { d };
+    let d = if d == egui::Vec2::ZERO {
+        vec2(0.0, 1.0)
+    } else {
+        d
+    };
     let half = ui.safe.size() * 0.5;
     let k = (half.x / d.x.abs().max(1.0)).min(half.y / d.y.abs().max(1.0));
     let inner = ui.safe.shrink2(vec2(r * 0.5, 0.0));
-    let c = clear_of(keep_clear(inner, mid + d * k, r, r + 20.0), placed, inner, r);
+    let c = clear_of(
+        keep_clear(inner, mid + d * k, r, r + 20.0),
+        placed,
+        inner,
+        r,
+    );
     placed.push(c);
     let beat = 1.0 + 0.12 * (ui.time * 6.0).sin() as f32;
     let (dir, big) = (d.normalized(), r * beat);
@@ -1206,7 +1225,8 @@ mod tests {
                     let (at, front) = ground(&cam, screen, first, 1.0);
                     let seen = front && screen.shrink(12.0).contains(at);
                     let arrow = first_unseen(screen, &cam, &view, mine);
-                    let who = format!("{place:?}, {players} players, seat {me}, seed {seed}, {size:?}");
+                    let who =
+                        format!("{place:?}, {players} players, seat {me}, seed {seed}, {size:?}");
                     assert_eq!(arrow, (!seen).then_some(first), "{who}");
                 }
             }

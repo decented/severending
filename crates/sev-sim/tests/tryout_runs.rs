@@ -292,6 +292,36 @@ impl Rammed {
     }
 }
 
+fn winds_up(p: &Piece) -> bool {
+    matches!(p.mind, Mind::WindUp { .. })
+}
+
+/// The bodies as they were, but these where they are now.
+fn stepped_back<'a>(w: &World, before: &[Body], back: impl Iterator<Item = &'a Piece>) -> Vec<Body> {
+    let mut bodies = before.to_vec();
+    for now in back.filter_map(|p| Body::of(p, w.ground().arena)) {
+        if let Some(b) = bodies.iter_mut().find(|b| b.id == now.id) {
+            b.pos = now.pos;
+        }
+    }
+    bodies
+}
+
+/// How far a samurai got in a tick that nothing accounts for: not the step itself, whether whoever winds up stood where they were or where they had
+/// announced it, and not that they were put where there is room.
+fn moved_besides(at: Vec2, alone: Vec2, beside: Vec2, room: f32) -> f32 {
+    at.distance(alone).min(at.distance(beside)) - room
+}
+
+/// Whoever steps back pushes, and nobody else may: the same move is a fault with nobody there who winds up.
+#[test]
+fn only_whoever_steps_back_accounts_for_a_shove() {
+    let (alone, pushed) = (vec2(0.0, 0.0), vec2(0.114, 0.0));
+    assert!(moved_besides(pushed, alone, vec2(0.1, 0.0), 0.0) < 0.1);
+    assert!(moved_besides(pushed, alone, alone, 0.0) > 0.1 && moved_besides(pushed, alone, vec2(0.0, 0.114), 0.0) > 0.1);
+    assert!(moved_besides(pushed, alone, alone, 0.114) < 0.1);
+}
+
 /// Counts what Rammers do in a run, and says what they may not.
 #[derive(Default)]
 struct Watch {
@@ -307,8 +337,16 @@ struct Watch {
 }
 
 impl Watch {
-    /// After each step. `alone` is the samurai as the same step without anybody else would have left them.
-    fn see(&mut self, s: &Sim, alone: &Samurai, t: &mut Rammed, mut fault: impl FnMut(String), at: impl Fn(String) -> String) {
+    /// After each step. `alone` is the samurai as the same step without anybody else would have left them, `beside` as it would have
+    /// with whoever winds up back in their place.
+    fn see(
+        &mut self,
+        s: &Sim,
+        (alone, beside): (&Samurai, &Samurai),
+        t: &mut Rammed,
+        mut fault: impl FnMut(String),
+        at: impl Fn(String) -> String,
+    ) {
         let (w, ground, me) = (s.world(), s.world().ground(), &s.world().players[0]);
         let find = |id: PieceId| w.pieces.iter().find(|p| p.id == id);
         let up = w.pieces.iter().filter(|p| p.kind == ZombieKind::Rammer && p.shape == Shape::Whole).count();
@@ -401,8 +439,9 @@ impl Watch {
         if room > 1.3 + 1e-3 {
             fault(format!("moved {room} m to where there is room"));
         }
-        t.besides = t.besides.max(moved - room);
-        if moved - room > 0.1 {
+        let besides = moved_besides(me.pos, alone.pos, beside.pos, room);
+        t.besides = t.besides.max(besides);
+        if besides > 0.1 {
             fault(format!("moved {moved} m, and only {room} m of that to where there is room"));
         }
         match &mut self.push {
@@ -705,13 +744,20 @@ fn play(how: Play, seed: u64, immortal: bool, most: u32) -> Told {
         }
         let input = player.next(s.world());
         let mut alone = s.world().players[0].clone();
-        let mut bodies: Vec<Body> = s.world().pieces.iter().filter_map(|p| Body::of(p, s.world().ground().arena)).collect();
-        step_among(&mut alone, &input, s.world().ground(), &mut bodies, &mut Vec::new(), 0);
+        let bodies_before: Vec<Body> = s.world().pieces.iter().filter_map(|p| Body::of(p, s.world().ground().arena)).collect();
+        let mut bodies = bodies_before.clone();
+        let (mut beside, ground) = (alone.clone(), s.world().ground());
+        step_among(&mut alone, &input, ground, &mut bodies, &mut Vec::new(), 0);
+        let wound_up: Vec<PieceId> = s.world().pieces.iter().filter(|p| winds_up(p)).map(|p| p.id).collect();
         s.step(&[input]);
+        // The same, but whoever winds up is back where they announced it already: they go there before the samurai moves, and push them on their way.
+        let back = s.world().pieces.iter().filter(|p| winds_up(p) && wound_up.contains(&p.id));
+        let mut bodies = stepped_back(s.world(), &bodies_before, back);
+        step_among(&mut beside, &input, ground, &mut bodies, &mut Vec::new(), 0);
         let w = s.world();
         let tick = w.tick;
         let at = |what: String| format!("{how:?} seed {seed} at {:.1} s: {what}", tick as f32 * DT);
-        watch.see(&s, &alone, &mut t.rammer, |what| t.faults.push(at(what)), at);
+        watch.see(&s, (&alone, &beside), &mut t.rammer, |what| t.faults.push(at(what)), at);
         let me = &w.players[0];
 
         if trace.is_some_and(|(from, to)| (from..to).contains(&tick)) && tick.is_multiple_of(TICK_HZ) {

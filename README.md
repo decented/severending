@@ -2,7 +2,7 @@
 
 A co-op phone game for one to four players. Tiny samurai with enormous swords are stuck in a lantern fair with zombies that
 cannot be killed. Every cut makes two problems out of one: the legs still kick, the arms still swing, and even
-the fingers have a go. Last five minutes together, until the temple bell.
+the fingers have a go. Last five minutes together, until dawn.
 
 Android (arm64, Android 8 or later; Bluetooth play needs Android 10), played in landscape. No accounts, no internet, no
 adverts: up to four phones find each other over the same Wi-Fi or a hotspot, or two over Bluetooth.
@@ -22,6 +22,7 @@ Settings swap the hands over.
 - Three diamonds are your balance. Lose them all and you are down until your partner stands by you to help you up.
 - **A night** is five minutes in three acts: a few walkers, then sprinters and processions, then everything. When a new act
   begins, everybody standing gets one diamond back.
+- The first zombie comes the moment you can move, and an arrow shows you where.
 - What you cut stays, and so does its zombie. When the fair gets crowded, halves of the same zombie find each other again and
   get up; when it gets too crowded, an arm or a hand that has lain about for long crumbles to dust.
 - **The Lobber** comes after the first minute, at the fair and in the Bathhouse. It picks up arms and hands that lie about and
@@ -32,7 +33,7 @@ Settings swap the hands over.
 - The clock counts down to dawn. The sky brightens over the last thirty seconds; then the bell rings, the sun is up and every zombie
   crumbles to ash. Or the night ends when nobody is left standing. Three lanterns: for lasting it, for nobody having been
   pulled up (alone: for two diamonds left), and for 3280 points.
-- Lasting one night opens **Endless**: no bell, as long as you can.
+- Lasting one night opens **Endless**: no dawn, as long as you can.
 - **Practice alone** is the same game for one.
 
 ## Building
@@ -99,17 +100,16 @@ Copies from before this key (0.1.0, 0.2.0 and the first 0.3.0) have to be uninst
 
 ## Testing it
 
-`cargo test --workspace` runs everything and takes a while. The game is not finished, and 12 tests are known to fail. They mark
-open points and are left as they are until those are settled:
+`cargo test --workspace` runs everything and takes a while. The game is not finished, and 6 tests in `sev-net` are known to fail. They mark open
+points of games over a connection and are left as they are until those are settled:
 
-- `sev-sim`: `the_stress_scene_is_cheap`, `an_armful_does_not_jump`, `a_crowded_night_joins_only_out_of_reach`,
-  `odd_nights_in_the_fair`, `hardly_anything_crumbles_with_any_number` (with 40 nights; it passes with `SEV_NIGHTS=400`),
-  `nothing_ever_stands_still`
-- `sev-net`: `a_bump_hardly_puts_anybody_right_over_good_wifi`, `a_bump_hardly_puts_anybody_right_over_bluetooth`,
-  `only_what_the_host_decides_puts_the_own_samurai_right`, `a_runner_going_by_hurts_the_guest_only_if_it_touches`,
-  `two_seconds_after_a_change_both_see_the_same`, `whoever_joined_hears_of_their_own_bumps_at_once_and_only_once`
+- `a_bump_hardly_puts_anybody_right_over_good_wifi`, `a_bump_hardly_puts_anybody_right_over_bluetooth`,
+  `only_what_the_host_decides_puts_the_own_samurai_right`, `whoever_joined_hears_of_their_own_bumps_at_once_and_only_once`: whoever joined is now and
+  then put right a little after bumping into a zombie
+- `two_seconds_after_a_change_both_see_the_same`: on bad Wi-Fi a piece can be missing for two pictures
+- `a_runner_going_by_hurts_the_guest_only_if_it_touches`: on a poor Bluetooth connection word of a hit can come late
 
-`a_competent_player_is_never_left_alone` passes with its 40 nights. With `SEV_NIGHTS=1000` it finds a few odd ones, as in 0.3.0.
+Some tests play a few of very many possible nights. With `SEV_NIGHTS=1000`, `a_competent_player_is_never_left_alone` finds a few odd ones, as in 0.3.0.
 
 `severending --help` lists the switches. On a phone they work in `DIAG` builds:
 
@@ -118,8 +118,7 @@ adb shell "am start -n org.decented.severending/.SeverendingActivity --es args '
 ```
 
 `--host` on one device and `--join-first` on another put them in the same room; `--stress` on the host gives the busiest
-scene: two samurai, 60 pieces that soon become more, and an open passage. It is meant to have a rescue as well, and has none at the moment; that is
-why `the_stress_scene_is_cheap` fails. Results are in `docs/measurements`.
+scene: two samurai, 60 pieces that soon become more, an open passage and mostly a rescue. Results are in `docs/measurements`.
 
 ## Limits worth knowing
 
@@ -162,9 +161,11 @@ why `the_stress_scene_is_cheap` fails. Results are in `docs/measurements`.
   command line repeats a night. If the same seed, place and mode come twice, a phone that joined cannot tell the two games apart.
   Whoever gave up the first and is let into the second may then keep the results of the second without having played in it. And if
   the app was in the background for the countdown of the second, a new best there may not be kept.
+- If you are wedged in by zombies and there is no room near by, you are put aside by up to a pace and a half at once. That is rare.
 - What you win in somebody else's room is lost if your phone does not hear how that game ended before the next one is over.
-- Everybody in a shared game needs the same version. After an update, all players have to update before they can play together
-  again.
+- 0.4.0 and 0.5.0 can share a game. The phone that opened the room runs the night for both, so with 0.4.0 there the first zombie comes
+  two seconds later, and a phone with 0.4.0 shows neither the arrow nor the ash. No older version can join either of them.
+- 0.5.0 has been tested with simulated games on a computer only. Nobody has played it by hand yet, on a phone or with two real devices.
 
 MIT licence. The music and sounds are by Decented under CC BY 4.0, made from CC0 recordings: see
 `crates/sev-audio/assets/LICENCE.md`. Fonts are under the SIL Open Font Licence, next to their files.

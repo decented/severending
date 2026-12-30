@@ -338,6 +338,23 @@ mod tests {
     use crate::bot::Bot;
     use glam::vec2;
 
+    /// How near anybody standing can have been to these two as it was decided. After that they may still have been put aside to where there is room, in the
+    /// same tick, and are as much nearer as that at most.
+    fn as_it_was_decided(m: &Mend, standing: impl Iterator<Item = (Vec2, f32)>) -> f32 {
+        standing.map(|(at, moved)| at.distance(m.body_at).min(at.distance(m.part_at)) + moved).fold(f32::MAX, f32::min)
+    }
+
+    /// Only as far as somebody was put aside, and only for them.
+    #[test]
+    fn who_was_put_aside_is_no_nearer_than_they_were() {
+        let (body_at, part_at) = (vec2(0.0, 0.0), vec2(1.0, 0.0));
+        let m = Mend { body: 1, part: 2, body_at, part_at, since: 0, mapped: None };
+        let near = |all: &[(Vec2, f32)]| as_it_was_decided(&m, all.iter().copied());
+        assert!(near(&[(vec2(5.895, 0.0), 0.105)]) >= REUNITE_SCARE - 1e-4);
+        assert!(near(&[(vec2(5.895, 0.0), 0.0)]) < REUNITE_SCARE && near(&[(vec2(5.895, 0.0), 0.09)]) < REUNITE_SCARE);
+        assert!(near(&[(vec2(9.0, 0.0), 1.0), (vec2(5.895, 0.0), 0.0)]) < REUNITE_SCARE);
+    }
+
     /// Whole nights with everything going on at once: nobody is ever promised twice, and nobody waits for ever. No two set off with anybody
     /// standing within 9 m of either, 6 m with nobody up, nor go on with one within 5 m or after a blow.
     #[test]
@@ -354,9 +371,10 @@ mod tests {
                 let up: Vec<bool> = s.world.players.iter().map(|s| s.connected && !matches!(s.stance, Stance::Down { .. })).collect();
                 s.step(&inputs);
                 for m in s.mends.pairs.iter().flatten() {
-                    // Where they were as it was decided, and who was standing then.
-                    let standing = s.world.players.iter().zip(&up).filter(|p| *p.1).map(|p| p.0.pos);
-                    let near = standing.map(|p| p.distance(m.body_at).min(p.distance(m.part_at))).fold(f32::MAX, f32::min);
+                    // Where the two were as it was decided, and who was standing then.
+                    let standing =
+                        s.world.players.iter().zip(&s.made_room).zip(&up).filter(|p| *p.1).map(|((s, moved), _)| (s.pos, *moved));
+                    let near = as_it_was_decided(m, standing);
                     let from = if bare || s.on_their_feet() == 0 { BARE_FROM } else { ALONE_FROM };
                     let least = if m.since == s.world.tick { from } else { REUNITE_SCARE };
                     assert!(near >= least, "{place:?} {players}, tick {}: {near} m from {m:?}", s.world.tick);

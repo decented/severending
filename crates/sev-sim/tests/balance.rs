@@ -54,12 +54,15 @@ fn night(place: Place, players: u8, seed: u64) -> Night {
 /// The same forty nights for every test that asks about them.
 fn nights(place: Place, players: u8) -> &'static [Night] {
     static PLAYED: [std::sync::OnceLock<Vec<Night>>; 8] = [const { std::sync::OnceLock::new() }; 8];
-    PLAYED[(place == Place::Bath) as usize * 4 + players as usize - 1].get_or_init(|| play_nights(place, players))
+    PLAYED[(place == Place::Bath) as usize * 4 + players as usize - 1].get_or_init(|| play_nights(place, players, 0..asked()))
 }
 
-fn play_nights(place: Place, players: u8) -> Vec<Night> {
-    let many: u64 = std::env::var("SEV_NIGHTS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
-    let seeds: Vec<u64> = (0..many).collect();
+fn asked() -> u64 {
+    std::env::var("SEV_NIGHTS").ok().and_then(|n| n.parse().ok()).unwrap_or(40)
+}
+
+fn play_nights(place: Place, players: u8, seeds: std::ops::Range<u64>) -> Vec<Night> {
+    let seeds: Vec<u64> = seeds.collect();
     side_by_side(&seeds, |seed| night(place, players, seed))
 }
 
@@ -85,15 +88,40 @@ fn case(place: Place, players: u8) {
     assert!(waits.bare <= 5.0, "{place:?} with {players}: nobody on their feet for {} s", waits.bare);
 }
 
-/// Mark 10 of `foundation.md`: under one a minute goes to dust for each samurai there is.
+/// How much goes to dust in a minute for each samurai there is.
+fn dust<'a>(runs: impl Iterator<Item = &'a Night>, players: u8) -> f32 {
+    let (crumbled, secs) = runs.fold((0, 0.0), |a, r| (a.0 + r.crumbled, a.1 + r.secs));
+    crumbled as f32 * 60.0 / secs / players as f32
+}
+
+/// Whether too much goes to dust. Near the mark that is asked again of more nights, and what those say counts, whichever side the few were on.
+fn too_dusty(each: f32, more: impl FnOnce() -> f32) -> bool {
+    let each = if (each - 1.0).abs() < 0.2 { more() } else { each };
+    each >= 1.0
+}
+
+#[test]
+fn too_much_dust_is_not_excused_by_more_nights() {
+    let never = || -> f32 { panic!("clear enough") };
+    assert!(too_dusty(1.05, || 1.02) && too_dusty(0.95, || 1.02) && too_dusty(1.0, || 1.0) && too_dusty(1.3, never));
+    assert!(!too_dusty(1.0, || 0.88) && !too_dusty(0.95, || 0.93) && !too_dusty(0.7, never));
+}
+
+/// Mark 10 of `foundation.md`: under one a minute goes to dust for each samurai there is. Forty nights tell that to within about a tenth: whoever is no
+/// further than twice that from the mark, on either side, is judged by four hundred.
 fn hardly_anything_crumbles(with: &[(Place, u8)]) {
     let mut many = Vec::new();
     for &(place, players) in with {
         let runs = nights(place, players);
-        let (crumbled, secs) = runs.iter().fold((0, 0.0), |a, r| (a.0 + r.crumbled, a.1 + r.secs));
-        let each = crumbled as f32 * 60.0 / secs / players as f32;
+        let each = dust(runs.iter(), players);
         println!("{place:?} {players}: {each:.2} a minute for each");
-        if each >= 1.0 {
+        let four_hundred = || {
+            let more = play_nights(place, players, runs.len() as u64..400.max(runs.len() as u64));
+            let each = dust(runs.iter().chain(&more), players);
+            println!("  over four hundred nights {each:.2}");
+            each
+        };
+        if too_dusty(each, four_hundred) {
             many.push(format!("{place:?} with {players}: {each:.2} a minute for each"));
         }
     }
