@@ -49,7 +49,7 @@ fn savings_of(tier: Tier) -> u32 {
     }
 }
 
-/// The light of the hour, by night and at first light. The order is that of the shader.
+/// The light of the hour, by night and with the sun up. The order is that of the shader.
 const NIGHT: [[f32; 4]; 5] = [
     [0.54, 0.68, 0.98, 0.0],
     // The last number is the strength of the lanterns.
@@ -59,11 +59,11 @@ const NIGHT: [[f32; 4]; 5] = [
     [0.30, 0.55, 1.0, 0.0],
 ];
 const DAWN: [[f32; 4]; 5] = [
-    [1.06, 0.78, 0.56, 0.0],
-    [0.74, 0.58, 0.56, 0.55],
-    [0.42, 0.28, 0.25, 0.0],
-    [0.62, 0.38, 0.28, 0.0],
-    [1.0, 0.72, 0.48, 0.0],
+    [2.30, 1.65, 1.02, 0.0],
+    [1.10, 0.92, 0.84, 0.20],
+    [0.58, 0.42, 0.34, 0.0],
+    [1.00, 0.68, 0.46, 0.0],
+    [1.2, 0.86, 0.56, 0.0],
 ];
 
 /// The bathhouse by night: teal under a clear sky, its few lamps low and gold.
@@ -625,7 +625,7 @@ impl Renderer {
                     continue;
                 }
             }
-            let base = group.sway(scene.time, scene.post.dawn);
+            let base = group.sway(scene.time, scene.post.toll);
             let dithered = group.opacity < 0.995;
             for &(mesh, offset) in &group.parts {
                 let m = base * Mat4::from_translation(offset);

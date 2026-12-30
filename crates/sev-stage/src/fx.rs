@@ -342,6 +342,32 @@ impl Fx {
         }
     }
 
+    /// Somebody the sun has caught: pale flakes that rise off them and hang in the light. `whole`: from as high as they stood.
+    pub fn ash(&mut self, at: Vec3, radius: f32, whole: bool) {
+        for _ in 0..if whole { 9 } else { 3 } {
+            let mut vel = self.ball() * 0.8;
+            vel.y = vel.y.abs() * 0.8 + 0.5;
+            let out = self.ball() * radius;
+            let (rot, r) = (self.r() * 6.0, self.r());
+            let grey = 0.52 + 0.20 * r;
+            self.add(Particle {
+                shape: SpriteShape::Puff,
+                pos: v3(at.x + out.x, (at.y + out.y * 1.4).max(0.08), at.z + out.z),
+                vel,
+                size: 0.16 + 0.14 * r,
+                grow: 0.55,
+                rot,
+                spin: 0.8,
+                color: [grey, grey * 0.96, grey * 0.94, 0.50],
+                age: 0.0,
+                life: 0.7 + 0.6 * r,
+                drag: 1.6,
+                fall: 0.0,
+                additive: false,
+            });
+        }
+    }
+
     pub fn sparks(&mut self, at: Vec3) {
         for _ in 0..2 {
             let vel = self.ball() * 1.8 + Vec3::Y * 1.8;

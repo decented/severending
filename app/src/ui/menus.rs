@@ -616,10 +616,10 @@ pub const CLOSED_LINE: &str = "Get through a night to open this";
 
 pub fn mode_line(scenario: Scenario, passages: bool) -> &'static str {
     match scenario {
-        Scenario::Night if passages => "Five minutes. Last until the bell.",
+        Scenario::Night if passages => "Five minutes. Last until dawn.",
         // The third lantern asks for more points than time alone can give.
         Scenario::Night => "No crossing bonus: two lanterns at most.",
-        Scenario::Run => "No bell. Last as long as you can.",
+        Scenario::Run => "No dawn. Last as long as you can.",
         _ => "A test scene.",
     }
 }
@@ -863,7 +863,7 @@ fn start_card(ui: &Ui, left: f32, place: Place) {
         &ui.p,
         c + vec2(0.0, 46.0),
         Align2::CENTER_CENTER,
-        "Last until the bell",
+        "Last until dawn",
         22.0,
         Palette::AMBER,
     );

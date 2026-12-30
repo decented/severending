@@ -133,7 +133,8 @@ impl Sim {
                 let walker = if night { self.tune().walkers[self.act() as usize] } else { SHUFFLERS };
                 let other = if self.rng.f32() < walker { ZombieKind::Shuffler } else { ZombieKind::Sprinter };
                 let other = if !rammer && self.lobber_next() { ZombieKind::Lobber } else { other };
-                let came = self.try_arrive(if rammer { ZombieKind::Rammer } else { other }, None, false);
+                let gate = self.first_gate();
+                let came = self.try_arrive(if rammer { ZombieKind::Rammer } else { other }, gate, false);
                 if came {
                     self.director.lobber_next = None;
                 }

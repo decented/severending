@@ -401,7 +401,7 @@ fn the_acts_the_processions_the_passages_and_the_bell_come_on_time() {
 
         assert_eq!(acts, [(1, 4800), (2, 11_400)]);
         assert!(offers.first().is_some_and(|&t| (59.9..=80.1).contains(&t)), "{offers:?}");
-        assert!((1.9..2.1).contains(&arrivals[0].0), "{:?}", arrivals[0]);
+        assert!(arrivals[0].0 < 0.1 && arrivals[1].0 > 8.0, "{:?}", &arrivals[..2]);
         for &(t, kind, _) in &arrivals {
             let from = match kind {
                 ZombieKind::Shuffler => 0.0,
@@ -498,4 +498,28 @@ fn rescues_are_counted_and_the_fallen_get_nothing_from_an_act() {
     let told = run(&mut s, 90);
     assert_eq!(told.iter().filter(|e| matches!(e, Event::Rescued { .. })).count(), 1);
     assert_eq!(s.world().rescues, 1);
+}
+
+/// Somebody steps out of a gate the moment the samurai can move, near enough to go and meet and far enough to see coming, and nobody else for a while.
+#[test]
+fn one_zombie_comes_at_once_and_only_one() {
+    for place in [Place::Fair, Place::Bath, Place::Train, Place::Snow] {
+        for (players, seed) in (1..=4u8).flat_map(|n| (0..10u64).map(move |s| (n, s))) {
+            let mut s = Sim::new(RunConfig { seed, players, place, scenario: Scenario::Night, ..RunConfig::default() });
+            let mut came = Vec::new();
+            for tick in 1..=8 * TICK_HZ {
+                s.step(&[]);
+                for e in s.events() {
+                    if let Event::Arrive { piece, kind, .. } = *e {
+                        let at = s.world().pieces.iter().find(|p| p.id == piece).unwrap().pos;
+                        let far = s.world().players.iter().map(|p| p.pos.distance(at)).fold(f32::MAX, f32::min);
+                        came.push((tick, kind, far));
+                    }
+                }
+            }
+            let who = format!("{place:?}, {players} samurai, seed {seed}: {came:?}");
+            assert!(came.len() == 1 && came[0].0 == 1 && came[0].1 == ZombieKind::Shuffler, "{who}");
+            assert!((7.0..20.0).contains(&came[0].2), "{who}");
+        }
+    }
 }

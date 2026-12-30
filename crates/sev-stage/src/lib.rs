@@ -271,12 +271,16 @@ impl Stage {
                 let after = finale::world(world, before + dt, &mut rests);
                 self.rests = rests;
                 self.play_on(&after, me, opts, dt);
-                self.scene.post.dawn = smooth((before + dt) / finale::DAWN);
+                self.scene.post.toll = smooth((before + dt) / finale::RINGS);
             } else {
+                self.scene.post.toll = 0.0;
                 self.murmur(world, me, dt);
                 self.play_on(world, me, opts, dt);
             }
         }
+        let night = !opts.menu && view.config.scenario == sev_sim::Scenario::Night;
+        let rung = self.over.filter(|_| !opts.menu && view.world.over == Some(End::Bell));
+        self.scene.post.dawn = finale::light(view.world.score.ticks, night, rung.unwrap_or(0.0));
         self.cues.feel_mood(view, opts.menu, dt);
         self.scene.time = self.time;
         &self.scene
@@ -881,6 +885,7 @@ impl Stage {
         let mut actors = std::mem::take(&mut self.actors);
         let ear = me.and_then(|m| world.players.get(m)).map_or(self.scene.camera.target, |s| flat(s.pos));
         let mut patter: Option<Vec3> = None;
+        let mut ashes = 0;
         let clock = self.breath();
         let clock_before = std::mem::replace(&mut self.breathed, clock);
         // Whose hand somebody is in, if that is a Lobber's. Those come last: by then the hand is where it is in this picture.
@@ -973,6 +978,22 @@ impl Stage {
                 a.fade += (most * hidden - a.fade) * chase(9.0, dt);
                 look.fade = a.fade;
             }
+            // Daylight: what is left of them pales and goes, with a breath of ash as it begins and another half way.
+            let gone = rest.map_or(0.0, finale::ash);
+            if gone > 0.0 {
+                let was = rest.map_or(0.0, |t| finale::ash(t - dt));
+                let from = a.middle();
+                if was <= 0.0 {
+                    self.cues.crumble(ashes, from);
+                    ashes += 1;
+                }
+                if was <= 0.0 || was < 0.5 && gone >= 0.5 {
+                    self.fx.ash(from, sev_sim::cut::radius_of(p.shape), p.shape == Shape::Whole);
+                }
+                look.flash = 0.45 * smooth(gone);
+                look.fade = look.fade.max(gone);
+                look.edge = [0.0; 4];
+            }
             for t in self.thuds.drain(..) {
                 match t {
                     Thud::Landed { at, speed } => {
@@ -1058,7 +1079,9 @@ impl Stage {
                 edge(&mut look, band, self.second_palette);
             }
             let from = self.scene.instances.len();
-            a.draw(rig, &look, &mut self.scene);
+            if gone < 1.0 {
+                a.draw(rig, &look, &mut self.scene);
+            }
             a.drawn = from..self.scene.instances.len();
             if let Mind::Drum { t } = p.mind {
                 pulse(p, t, &mut self.scene.decals);
@@ -1077,7 +1100,7 @@ impl Stage {
                 let high = (a.middle().y - 0.6).max(0.0);
                 // What is thrown at somebody has a shadow to go by, however high it is.
                 let deep = if matches!(p.mind, Mind::Thrown { .. }) { 0.55 } else { 0.40 / (1.0 + high) };
-                self.blob(middle, r, deep);
+                self.blob(middle, r, deep * (1.0 - gone));
             }
         }
         self.actors = actors;

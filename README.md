@@ -29,7 +29,8 @@ Settings swap the hands over.
 - **Four stalls** lean over the ways in. Cut one down and it blocks its gap for nine seconds, then stands up again.
 - The score is time alive, 10 points a second. After the first minute a bell may ring and light up a passage: get
   everybody through it in time for 40 more.
-- The night ends with the bell, or when nobody is left standing. Three lanterns: for lasting it, for nobody having been
+- The clock counts down to dawn. The sky brightens over the last thirty seconds; then the bell rings, the sun is up and every zombie
+  crumbles to ash. Or the night ends when nobody is left standing. Three lanterns: for lasting it, for nobody having been
   pulled up (alone: for two diamonds left), and for 3280 points.
 - Lasting one night opens **Endless**: no bell, as long as you can.
 - **Practice alone** is the same game for one.

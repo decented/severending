@@ -1324,6 +1324,7 @@ fn the_end_of_a_night_settles_everybody_and_never_moves_the_rules() {
         }
         assert_eq!(view.world, rules, "the rules are where they were");
         assert!(dawn > 0.999 && bells == 2 && sighs > 0, "{dawn} {bells} {sighs}");
+        assert!(stage.actors.iter().all(|a| a.drawn.is_empty()), "all of them are ash");
         for (a, p) in stage.actors.iter().zip(&rules.pieces) {
             let middle = a.middle();
             assert!(vec2(middle.x, middle.z).distance(p.pos) < 1.3, "{:?} wandered off", p.shape);
@@ -1421,6 +1422,35 @@ fn a_leg_that_hangs_in_its_hop_is_not_heard_in_every_picture() {
         let want = if passing { 5..=6 } else { 0..=0 };
         assert!(want.contains(&least) && want.contains(&most), "{what}: {least} to {most}");
     }
+}
+
+#[test]
+fn the_sky_brightens_over_the_last_of_a_night_and_the_bell_waits_for_its_end() {
+    let mut view = view_of(quiet(1).world());
+    let mut stage = Stage::new(library());
+    let mut light = |scenario: Scenario, left: f32, over: Option<End>, frames: u32| {
+        view.config.scenario = scenario;
+        view.world.over = over;
+        view.world.score.ticks = ((tune::NIGHT_LENGTH - left) * TICK_HZ as f32) as u32;
+        for _ in 0..frames {
+            stage.frame(&view, &[], DT, &StageOptions::default());
+        }
+        (stage.scene().post.dawn, stage.scene().post.toll)
+    };
+    assert_eq!(light(Scenario::Night, 299.0, None, 1), (0.0, 0.0));
+    assert_eq!(light(Scenario::Night, 30.0, None, 1), (0.0, 0.0));
+    let mut before = 0.0;
+    for left in [25.0, 20.0, 15.0, 10.0, 5.0, 0.0] {
+        let (dawn, toll) = light(Scenario::Night, left, None, 1);
+        assert!(dawn > before && dawn < 0.5 && toll == 0.0, "{left} s before: {dawn} {toll}");
+        before = dawn;
+    }
+    // On from there, without a step back, to broad daylight.
+    let (dawn, toll) = light(Scenario::Night, 0.0, Some(End::Bell), 1);
+    assert!(dawn >= before && dawn < before + 0.05 && toll > 0.0, "{before} {dawn} {toll}");
+    assert_eq!(light(Scenario::Night, 0.0, Some(End::Bell), 300), (1.0, 1.0));
+    // There is no dawn in endless, however long it goes on.
+    assert_eq!(light(Scenario::Run, 5.0, None, 1), (0.0, 0.0));
 }
 
 #[test]

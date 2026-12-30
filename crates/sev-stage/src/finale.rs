@@ -1,5 +1,5 @@
 //! The night's bell has rung. The rules stand still from that tick on, so everything here runs on the stage's own clock: what was in the
-//! air comes down, whoever was busy finishes, and then each of them sits, slumps or lies down in its own way.
+//! air comes down, whoever was busy finishes, and then the sun is up: each of them sags in its own way and goes to ash.
 
 use crate::math::*;
 use crate::pose::*;
@@ -9,12 +9,30 @@ use sev_sim::tune::*;
 use sev_sim::{Arena, Mind, Piece, Place, Samurai, Shape, Stance, World};
 use std::f32::consts::PI;
 
-/// Seconds of the stage's clock from the bell to first light.
-pub const DAWN: f32 = 4.0;
+/// Seconds of the stage's clock from the bell to broad daylight: before the results come up.
+pub const DAWN: f32 = 2.0;
+/// And until the bell hangs still again.
+pub const RINGS: f32 = 4.0;
+/// How light it has got by itself when the bell rings, out of 1.
+const FIRST: f32 = 0.30;
+/// When a piece that has nothing left to do begins to go to ash, and when nothing is left of it. All of it before the results come up.
+const ASH: (f32, f32) = (0.40, 1.30);
 /// The samurai look round first.
 const LIFT: (f32, f32) = (0.9, 1.6);
 /// The sound goes round the square; nobody sits down before it has reached them.
 const SOUND: f32 = 42.0;
+
+/// How light it is, 0 night to 1 sunrise, `ticks` into a run and `e` seconds after its bell.
+pub fn light(ticks: u32, night: bool, e: f32) -> f32 {
+    let left = NIGHT_LENGTH - ticks as f32 * sev_sim::DT;
+    let before = if night { FIRST * smooth(1.0 - left / FIRST_LIGHT) } else { 0.0 };
+    lerp(before, 1.0, smooth(e / DAWN))
+}
+
+/// How much of a piece is ash that has had nothing left to do for `t` seconds.
+pub fn ash(t: f32) -> f32 {
+    span(ASH.0, ASH.1, t)
+}
 
 /// How high something thrown is `e` seconds later.
 fn height(y: f32, vy: f32, e: f32) -> f32 {

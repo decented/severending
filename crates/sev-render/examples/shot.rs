@@ -311,7 +311,7 @@ fn main() {
         }
         // The bell at the far end of its first swing.
         let mut scene = stage::busy(&library, Vec3::new(0.0, 0.0, -5.5), 1.3, false);
-        scene.post.dawn = 0.02;
+        scene.post.toll = 0.02;
         gpu.frame(&mut renderer, &scene);
         gpu.save(&out.join("bell.png"));
         let (library, mut store) = load_library(&borrowed).expect("library");

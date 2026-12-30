@@ -1,6 +1,7 @@
 //! A night: five minutes in three acts, then the bell.
 
 use crate::director::{secs, Parade};
+use crate::geom::dir;
 use crate::tune::*;
 use crate::types::*;
 use crate::{act_at, Sim};
@@ -17,6 +18,20 @@ impl Sim {
     pub(crate) fn script_night(&mut self) {
         self.director.next_arrival = secs(NIGHT_FIRST);
         self.director.next_parade = secs(ACTS[1] + PARADE_FIRST);
+    }
+
+    /// The gate for the very first to come: the nearest to anybody, but rather one ahead of them than one at their backs. `None` once somebody has come.
+    pub(crate) fn first_gate(&self) -> Option<u8> {
+        if self.config.scenario != Scenario::Night || self.next_id != 1 {
+            return None;
+        }
+        let far = |g: usize| {
+            let at = self.arena.spawns[g].pos;
+            let from = |s: &Samurai| at.distance(s.pos) + if dir(s.yaw).dot(at - s.pos) < 0.0 { FIRST_BEHIND } else { 0.0 };
+            self.here().map(from).fold(f32::MAX, f32::min)
+        };
+        let open = (0..self.arena.spawns.len()).filter(|&g| self.gate_open(g));
+        open.min_by(|&a, &b| far(a).total_cmp(&far(b))).map(|g| g as u8)
     }
 
     pub(crate) fn act(&self) -> u8 {

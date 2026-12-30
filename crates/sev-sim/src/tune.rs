@@ -190,8 +190,12 @@ pub const ACTS: [f32; 3] = [0.0, 80.0, 190.0];
 pub const NIGHT_SCORE: u32 = 3280;
 /// Bonus passages wait until everybody has found their feet.
 pub const NIGHT_OFFERS_FROM: f32 = 60.0;
-/// The first walker, then the seconds from any arrival to the next single one in each act, and in the last stretch before the bell.
-pub const NIGHT_FIRST: f32 = 2.0;
+/// The sky brightens for so long before a night is over, or for its last tenth if that is less.
+pub const FIRST_LIGHT: f32 = if NIGHT_LENGTH < 300.0 { NIGHT_LENGTH / 10.0 } else { 30.0 };
+/// ★ The first walker comes as soon as anybody can move, by a gate near by. One at their backs counts as this much further off than one ahead.
+pub const NIGHT_FIRST: f32 = 0.0;
+pub const FIRST_BEHIND: f32 = 4.0;
+/// The seconds from any arrival to the next single one in each act, and in the last stretch before the bell.
 pub const NIGHT_GAPS: [f32; 4] = [14.3, 11.3, 10.6, 3.2];
 pub const NIGHT_JITTER: f32 = 0.04;
 /// Never longer than this between two arrivals from act 1 on, and never longer than this with nobody on their feet.

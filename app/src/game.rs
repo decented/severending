@@ -2963,7 +2963,7 @@ mod tests {
         tap(&mut g, 0.402, 0.82);
         assert_eq!(seen.borrow().again, 0, "nothing to press yet");
         assert_eq!(g.lanterns_sounded, 0);
-        run(&mut g, 106);
+        run(&mut g, 148);
         assert_eq!(g.lanterns_sounded, 1, "one at a time");
         run(&mut g, 60);
         assert_eq!(g.lanterns_sounded, 3);

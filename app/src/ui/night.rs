@@ -8,8 +8,8 @@ use crate::text;
 use egui::{vec2, Align2, Color32, Pos2, Rect, Stroke};
 use sev_sim::{lanterns, tune, End};
 
-/// How long the ending plays before the results come up.
-pub const BELL_HOLD: f32 = 2.5;
+/// How long the ending plays before the results come up: the sun is up by then, and the last of them ash.
+pub const BELL_HOLD: f32 = 3.2;
 pub const FELL_HOLD: f32 = 0.9;
 /// Between one lantern lighting and the next.
 pub const LANTERN_GAP: f32 = 0.35;
@@ -308,7 +308,7 @@ pub fn results(ui: &mut Ui, o: &Outcome) -> Vec<Cmd> {
         heading(
             ui,
             &mut y,
-            &format!("{} from the bell", text::clock(left)),
+            &format!("{} from dawn", text::clock(left)),
             42.0,
             Palette::CREAM,
         );
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn the_bell_is_given_time_and_a_loss_is_not_dwelt_on() {
-        assert_eq!(hold(Some(&End::Bell)), 2.5);
+        assert_eq!(hold(Some(&End::Bell)), 3.2);
         assert!(hold(None) < 2.0);
         assert!((lantern_at(2) - lantern_at(1) - 0.35).abs() < 1e-6);
         assert!(lantern_at(0) >= BELL_HOLD);

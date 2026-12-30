@@ -53,14 +53,14 @@ pub(crate) struct Group {
 /// Fainter than this is not drawn.
 const GONE: f32 = 0.02;
 
-/// How far the great bell swings beyond its idle sway, radians: hard as soon as dawn leaves 0, and still again at 1.
-fn toll(dawn: f32) -> f32 {
+/// How far the great bell swings beyond its idle sway, radians: hard as soon as `rung` leaves 0, and still again at 1.
+fn toll(rung: f32) -> f32 {
     const WIDEST: f32 = 0.6;
     // One and a half by the second stroke, 2.1 s after the first, so that both fall at the same point of a swing.
     const SWINGS: f32 = 1.5 * 4.0 / 2.1;
-    if dawn > 0.0 && dawn < 1.0 {
-        // Dawn eases in and out. Undone here, or the first swing would crawl.
-        let along = 0.5 - ((1.0 - 2.0 * dawn).asin() / 3.0).sin();
+    if rung > 0.0 && rung < 1.0 {
+        // That eases in and out. Undone here, or the first swing would crawl.
+        let along = 0.5 - ((1.0 - 2.0 * rung).asin() / 3.0).sin();
         WIDEST * (1.0 - along) * (std::f32::consts::TAU * SWINGS * along).sin()
     } else {
         0.0
@@ -68,10 +68,10 @@ fn toll(dawn: f32) -> f32 {
 }
 
 impl Group {
-    pub fn sway(&self, time: f32, dawn: f32) -> Mat4 {
+    pub fn sway(&self, time: f32, rung: f32) -> Mat4 {
         let phase = self.pivot.x * 1.7 + self.pivot.z * 0.9;
         let (x, z) = match self.kind {
-            Kind::Bell => (0.0, (time * 1.35).sin() * 0.07 + toll(dawn)),
+            Kind::Bell => (0.0, (time * 1.35).sin() * 0.07 + toll(rung)),
             Kind::Lantern => (
                 (time * 1.3 + phase).sin() * 0.05,
                 (time * 1.9 + phase * 1.3).sin() * 0.07,

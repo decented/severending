@@ -11,7 +11,7 @@ use glam::Vec3;
 use sev_net::{Carrier, View};
 use sev_render::Camera;
 use sev_sim::arena::Axis;
-use sev_sim::{tune, Action, Arena, Samurai, Scenario, Stance, TICK_HZ};
+use sev_sim::{tune, Action, Arena, Samurai, Scenario, Shape, Stance, TICK_HZ};
 
 /// What the HUD remembers between frames.
 #[derive(Default)]
@@ -91,8 +91,10 @@ const TRAIL_SECS: f32 = 0.28;
 const ACT_SECS: f32 = 1.6;
 /// The night's clock warms up for the last of it.
 const LAST_PUSH: u32 = 25;
+/// For so many seconds of a night an arrow shows where the first of them is, unless one is on the screen.
+const FIND_FIRST: u32 = 12;
 
-/// Seconds to the bell, rounded up so the night starts at its full length and ends at nought.
+/// Seconds to dawn, rounded up so the night starts at its full length and ends at nought.
 pub fn night_left(ticks: u32) -> u32 {
     (tune::NIGHT_LENGTH as u32 * TICK_HZ)
         .saturating_sub(ticks)
@@ -173,7 +175,7 @@ pub fn keep_clear(safe: Rect, at: Pos2, r: f32, below: f32) -> Pos2 {
 const DOWN_AT: f32 = 0.74;
 
 /// Height of the clock, pips and passage line.
-const TOP_STRIP: f32 = 98.0;
+const TOP_STRIP: f32 = 110.0;
 
 fn travelled(p: &[glam::Vec2]) -> f32 {
     p.windows(2).map(|w| w[0].distance(w[1])).sum()
@@ -340,7 +342,7 @@ fn group(
 pub fn clock_rect(safe: Rect, grow: f32) -> Rect {
     Rect::from_min_size(
         pos2(safe.center().x - 62.0 * grow, safe.top() + 8.0),
-        vec2(124.0, 58.0) * grow,
+        vec2(124.0, 70.0) * grow,
     )
 }
 
@@ -492,6 +494,72 @@ fn partner_marker(
         14.0,
         Palette::CREAM,
     );
+}
+
+/// The nearest zombie at the start of a night, as long as none is on the screen: the gates are all a little way off.
+fn first_unseen(screen: Rect, cam: &Camera, view: &View, me: &Samurai) -> Option<glam::Vec2> {
+    let early = view.config.scenario == Scenario::Night && view.world.score.ticks < FIND_FIRST * TICK_HZ;
+    if !early || view.world.over.is_some() || matches!(me.stance, Stance::Down { .. }) {
+        return None;
+    }
+    let seen = |at: glam::Vec2| {
+        let (p, front) = ground(cam, screen, at, 1.0);
+        front && screen.shrink(12.0).contains(p)
+    };
+    let whole = || view.world.pieces.iter().filter(|p| p.shape == Shape::Whole);
+    if whole().any(|p| seen(p.pos)) {
+        return None;
+    }
+    let far = |p: &&sev_sim::Piece| p.pos.distance_squared(me.pos);
+    whole().min_by(|a, b| far(a).total_cmp(&far(b))).map(|p| p.pos)
+}
+
+/// An arrow at the edge of the screen towards somebody out of view, with how far they are. Returns what it takes up.
+fn way_to(ui: &Ui, cam: &Camera, me: &Samurai, to: glam::Vec2, r: f32, placed: &mut Vec<Pos2>) -> Rect {
+    let mid = ui.screen.center();
+    let (p, front) = ground(cam, ui.screen, to, 1.0);
+    let d = if front { p - mid } else { mid - p };
+    let d = if d == egui::Vec2::ZERO { vec2(0.0, 1.0) } else { d };
+    let half = ui.safe.size() * 0.5;
+    let k = (half.x / d.x.abs().max(1.0)).min(half.y / d.y.abs().max(1.0));
+    let inner = ui.safe.shrink2(vec2(r * 0.5, 0.0));
+    let c = clear_of(keep_clear(inner, mid + d * k, r, r + 20.0), placed, inner, r);
+    placed.push(c);
+    let beat = 1.0 + 0.12 * (ui.time * 6.0).sin() as f32;
+    let (dir, big) = (d.normalized(), r * beat);
+    let side = vec2(-dir.y, dir.x);
+    for (grow, colour) in [(3.0, Palette::INK), (0.0, Palette::AMBER)] {
+        // The shaft, then the head: each of them is convex.
+        let (wide, neck, tail) = (big * 0.34 + grow, big * 0.2, big * 1.05 + grow);
+        poly(
+            &ui.p,
+            vec![
+                c + dir * neck + side * wide,
+                c - dir * tail + side * wide,
+                c - dir * tail - side * wide,
+                c + dir * neck - side * wide,
+            ],
+            colour,
+        );
+        poly(
+            &ui.p,
+            vec![
+                c + dir * (big * 1.35 + grow * 1.6),
+                c - dir * grow + side * (big * 0.95 + grow * 1.6),
+                c - dir * grow - side * (big * 0.95 + grow * 1.6),
+            ],
+            colour,
+        );
+    }
+    title(
+        &ui.p,
+        c + vec2(0.0, r + 13.0),
+        Align2::CENTER_CENTER,
+        &format!("{} m", me.pos.distance(to).round() as u32),
+        14.0,
+        Palette::CREAM,
+    );
+    mark_rect(c, r).union(mark_rect(c, r).translate(vec2(0.0, 12.0 * text_scale())))
 }
 
 /// What a marker takes up, whichever way it points, and what the sign over whoever is down does.
@@ -795,6 +863,11 @@ pub fn hud(ui: &mut Ui, h: &HudIn) -> bool {
         }
     }
 
+    if let Some(at) = first_unseen(ui.screen, cam, view, mine) {
+        let r = marker_radius(h.pt_per_mm, false);
+        taken.push(way_to(ui, cam, mine, at, r, &mut placed));
+    }
+
     ui.safe = whole;
 
     // Clock and score, top centre.
@@ -826,20 +899,28 @@ pub fn hud(ui: &mut Ui, h: &HudIn) -> bool {
         cut_shape(pill, 13.0, 16.0),
         alpha(Palette::INK, 0.92),
     );
+    text(
+        &ui.p,
+        pos2(cx, y + 11.0 * grow),
+        Align2::CENTER_CENTER,
+        if night { "Time until dawn" } else { "Time" },
+        bold(11.0),
+        if warm { Palette::AMBER } else { Palette::MUTED },
+    );
     title(
         &ui.p,
-        pos2(cx, y + 19.0 * grow),
+        pos2(cx, y + 31.0 * grow),
         Align2::CENTER_CENTER,
         &text::clock(if night { left } else { score.seconds() }),
         30.0,
         if warm { Palette::AMBER } else { Palette::CREAM },
     );
     if night {
-        act_marks(ui, pos2(cx, y + 37.0 * grow), 92.0, score.ticks, warm);
+        act_marks(ui, pos2(cx, y + 49.0 * grow), 92.0, score.ticks, warm);
     }
     text(
         &ui.p,
-        pos2(cx, y + 48.0 * grow),
+        pos2(cx, y + 60.0 * grow),
         Align2::CENTER_CENTER,
         &format!("{} points", score.total(view.config.passages)),
         bold(12.0),
@@ -1090,8 +1171,50 @@ fn travelled_of(s: &crate::gesture::StrokeView) -> f32 {
 mod tests {
     use super::*;
 
+    /// Whoever of one to four players it is: the moment they can move, a zombie is on their screen or an arrow shows the way to it.
     #[test]
-    fn the_night_clock_counts_down_to_the_bell() {
+    fn everybody_sees_the_first_zombie_or_an_arrow_to_it() {
+        use sev_sim::{Place, RunConfig, Sim};
+        for (place, players, seed) in [Place::Fair, Place::Bath, Place::Train, Place::Snow]
+            .into_iter()
+            .flat_map(|p| (1..=4u8).flat_map(move |n| (0..5u64).map(move |s| (p, n, s))))
+        {
+            let config = RunConfig {
+                seed,
+                players,
+                place,
+                scenario: Scenario::Night,
+                ..RunConfig::default()
+            };
+            let mut sim = Sim::new(config);
+            sim.step(&[]);
+            let mut view = crate::demo::view("night-hud").expect("a view");
+            (view.world, view.config) = (sim.world().clone(), config);
+            for me in 0..players as usize {
+                // Where the camera of a run begins, over the shoulder.
+                let mine = &view.world.players[me];
+                let target = Vec3::new(mine.pos.x, 0.75, mine.pos.y);
+                let tilt = 60.0_f32.to_radians();
+                let cam = Camera {
+                    eye: target + Vec3::new(0.0, tilt.sin(), tilt.cos()) * 15.2,
+                    target,
+                    fov_y: 41.0_f32.to_radians(),
+                };
+                for size in [vec2(914.0, 411.0), vec2(640.0, 360.0), vec2(1024.0, 768.0)] {
+                    let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
+                    let first = view.world.pieces[0].pos;
+                    let (at, front) = ground(&cam, screen, first, 1.0);
+                    let seen = front && screen.shrink(12.0).contains(at);
+                    let arrow = first_unseen(screen, &cam, &view, mine);
+                    let who = format!("{place:?}, {players} players, seat {me}, seed {seed}, {size:?}");
+                    assert_eq!(arrow, (!seen).then_some(first), "{who}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_night_clock_counts_down_to_dawn() {
         assert_eq!(night_left(0), 300);
         assert_eq!(night_left(1), 300);
         assert_eq!(night_left(TICK_HZ), 299);

@@ -193,8 +193,10 @@ pub struct Post {
     pub flash: f32,
     /// Fade to the ink colour, 0 to 1.
     pub fade: f32,
-    /// 0 night to 1 first light: the end of a night that was lasted.
+    /// 0 night to 1 sunrise: it begins before the end of a night, and gets there once that was lasted.
     pub dawn: f32,
+    /// 0 to 1: how far the great bell's last ringing has got. It swings hard as soon as this leaves 0, and is still again at 1.
+    pub toll: f32,
 }
 
 impl Default for Post {
@@ -204,6 +206,7 @@ impl Default for Post {
             flash: 0.0,
             fade: 0.0,
             dawn: 0.0,
+            toll: 0.0,
         }
     }
 }
