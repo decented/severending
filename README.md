@@ -141,10 +141,22 @@ why `the_stress_scene_is_cheap` fails. Results are in `docs/measurements`.
 - Whoever opens the room runs the game for everybody, and the other phones believe it, in their records as well. With a changed app
   somebody could give those who join all three lanterns and the best possible night after a moment in the game, and in Endless any time
   and any score. That would stay in their records. Join rooms of people you know, over Bluetooth as well.
-- What you win in somebody else's room is kept if your phone was in the running game and gets its results, even if it missed the
+- What you win in somebody else's room is normally kept if your phone was in the running game and gets its results, even if it missed the
   beginning or had already shown that the game was broken off. If you were on your way back to the room by then, it still counts if
   the same game goes on within fifteen seconds. If your phone lost touch just before every stretch of play and was only back for the
   results, nothing is kept.
+- A finished night can be lost all the same. You lose touch shortly before its end and tap "Back to the room" just as your phone is let
+  in again. If that tap only reaches the one who opened the room once the night is over, your phone goes to the room instead of the
+  results, and nothing of that night is kept. The same can happen if you tap it only when the others have finished, or if you are in
+  another app for a moment when the results come and the next game begins at once.
+- With three or four players, the points of a night you have won can be kept without its lanterns. That can happen if the others stop
+  hearing your phone just before the bell, while it still hears them, and you press Play again before it is back. If it was your first
+  lantern there, Endless stays closed until you win another night. If your connection was bad at the end, wait at the results until the
+  lanterns are there.
+- The results screen can say "A new best score", "Your longest yet" or "Your best night yet" of a game that is not kept, because your
+  phone was not in it while it ran. What counts is the best shown on the first page.
+- The first two of these three were found by reading the program. Nobody has seen them happen, and how often they do is not known. By
+  reading, 0.3.0 has them too; the wrong words are new in 0.4.0. All three are to be put right in a later version.
 - Whoever opens the room gets a new night with every choice of place or mode, even if they pick the same again. Only `--seed` on the
   command line repeats a night. If the same seed, place and mode come twice, a phone that joined cannot tell the two games apart.
   Whoever gave up the first and is let into the second may then keep the results of the second without having played in it. And if

@@ -20,6 +20,12 @@ description: |
   too late to dodge, a little more often than in 0.3.0, and thrown arms can jump
   for a moment. Everybody in a shared game needs the same version, so all
   players have to update.
+
+  Known faults: if your connection drops near the end of a shared game, a
+  finished night can be lost, or its points kept without the lantern that opens
+  Endless. Winning another night puts that right. The results screen can speak
+  of a new best for a game that is not kept. The other phones believe whoever
+  opens the room, in their records as well, so join rooms of people you know.
 license: MIT
 website: https://github.com/decented/severending
 tags: [game, action, coop, multiplayer, bluetooth]

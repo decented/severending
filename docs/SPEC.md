@@ -21,12 +21,20 @@ This file records the engineering decisions and the contracts between crates. Th
   running, and only while seed, place, kind and seat are those it began with. The host draws a new seed for every choice of place or mode
   and for every game after the last; only `--seed` repeats one. If seed, place, kind and seat are the same twice, two games cannot be told
   apart: the results of the second may count for a phone that was only in the first, or a best in the second be missed if its countdown was
-  not seen. The host tells its settings, then the whole world of another run, then how far that is, and with this last word the phone
-  changes settings and stage in one step: so a phone that missed all of a run has its results beside the settings of that run, or beside
-  newer ones if the host has chosen again, never beside those of the run it was in before, and never looks as if it had been in it. If the
+  not seen. At a start, and for a phone that comes back to a seat still held for it, the host tells its settings, then the whole world, then
+  how far the run is. If the world is one of another run, the phone changes settings and stage with this last word, in one step (the world
+  itself is there a moment earlier): so a phone that missed all of a run has its results beside the settings of that run, or beside newer
+  ones if the host has chosen again, not beside those of the run it was in before, and does not look as if it had been in it. If the
   end of a run is not heard before the next is over, what was won in it is lost. A game that was given up is put aside for at most 15 s in
   the room or on the way there, as the phone may be let in again just then; a countdown, leaving or closing ends it at once. How long the
   phone was in the game, or how long a pause lasts, is not counted.
+- Known faults in this, to be corrected after 0.4.0; the first two by reading only, and by reading in 0.3.0 as well. (1) `Again` heard by the
+  host after the end of a run, from a phone that was let in again, sets its wish for another: `send_stage_to` then tells it Lobby instead of
+  Results when it is back, and the run is not recorded there. The phone's own wish can hide the results in the same way, and results that come
+  while the app is in the background are recorded only if it is in front again before the next run. (2) With three or four players a phone that
+  has dropped out is still told the stage (`can_reach`) but not sent the last world (`follows`). If it still hears the host it shows the
+  results without knowing how the night ended, and if its player goes on before it is back, the points are recorded without the lanterns.
+  (3) The results screen compares with the best before without asking whether this game is recorded, so it can speak of a new best that is not.
 
 ## Coordinates and units
 
