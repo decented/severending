@@ -165,7 +165,7 @@ scene: two samurai, 60 pieces that soon become more, an open passage and mostly 
 - In very rare cases a torso that is struck hard gets almost a metre in its first moment, a little further than it should. In 1,008 made-up nights
   each that was seen 6 times in 0.4.0 and not in 0.5.0, whose rules for it are the same. That is not a rate for real play.
 - What you win in somebody else's room is lost if your phone does not hear how that game ended before the next one is over.
-- 0.4.0 and 0.5.0 can share a game. The phone that opened the room runs the night for both, so with 0.4.0 there the first zombie comes
+- 0.4.0 and 0.5.0 are meant to share a game, but that has not been tried with the released 0.5.0. The phone that opened the room runs the night for both, so with 0.4.0 there the first zombie comes
   two seconds later, and a phone with 0.4.0 shows neither the arrow nor the ash. No older version can join either of them.
 - 0.5.0 has been tested with simulated games on a computer only. Nobody has played it by hand yet, on a phone or with two real devices.
 
