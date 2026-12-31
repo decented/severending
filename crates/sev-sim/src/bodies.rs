@@ -664,6 +664,7 @@ impl Sim {
     /// After everybody has moved: see [`make_room`].
     pub(crate) fn stand_apart(&mut self) {
         let at = places(&self.world.players);
+        self.before_room = at;
         // Whoever they may come upon in the search for room as well.
         let far = ROOM_STEPS as f32 * ROOM_STEP + 1.0;
         self.find_near(|p| at.iter().any(|a| a.distance_squared(p) < far * far));

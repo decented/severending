@@ -141,6 +141,8 @@ pub struct Sim {
     missing: Vec<(PieceId, Parts)>,
     /// See [`Sim::made_room`].
     made_room: [f32; MAX_PLAYERS],
+    /// See [`Sim::before_room`].
+    before_room: [Vec2; MAX_PLAYERS],
     /// Where somebody strikes or is about to, while room is looked for.
     marks: Vec<bodies::Mark>,
 }
@@ -219,6 +221,7 @@ impl Sim {
             // A zombie each: as many as a long run brings in.
             missing: Vec::with_capacity(256),
             made_room: [0.0; MAX_PLAYERS],
+            before_room: [Vec2::INFINITY; MAX_PLAYERS],
             marks: Vec::with_capacity(tune::CEILING + 1),
         };
         sim.set_up();
@@ -243,6 +246,11 @@ impl Sim {
     /// For tools and tests: how far each samurai was moved in the last `step` so that nobody is left in anybody, their own step and every push apart.
     pub fn made_room(&self) -> &[f32; MAX_PLAYERS] {
         &self.made_room
+    }
+
+    /// For tools and tests: where each samurai stood in the last `step` just before that, with their own step and every push behind them.
+    pub fn before_room(&self) -> &[Vec2; MAX_PLAYERS] {
+        &self.before_room
     }
 
     /// For the network, in a run that began with three or four: `player`'s phone has gone missing, or is back. A missing samurai

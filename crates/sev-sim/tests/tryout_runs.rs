@@ -8,7 +8,7 @@ use glam::{vec2, Vec2};
 use sev_sim::bot::Bot;
 use sev_sim::cut::{radius_of, shape_of};
 use sev_sim::rng::Rng;
-use sev_sim::tune::{HIT_PAD, SAMURAI_RADIUS, THROW_RADIUS};
+use sev_sim::tune::{HIT_PAD, ROOM_MOST, SAMURAI_RADIUS, THROW_RADIUS};
 use sev_sim::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -307,19 +307,22 @@ fn stepped_back<'a>(w: &World, before: &[Body], back: impl Iterator<Item = &'a P
     bodies
 }
 
-/// How far a samurai got in a tick that nothing accounts for: not the step itself, whether whoever winds up stood where they were or where they had
-/// announced it, and not that they were put where there is room.
-fn moved_besides(at: Vec2, alone: Vec2, beside: Vec2, room: f32) -> f32 {
-    at.distance(alone).min(at.distance(beside)) - room
+/// How far a samurai got in a tick that nothing accounts for, before room was made: from where the step accounts for, which is with whoever winds up
+/// back where they had announced it if they have changed place, and as if alone if nobody has.
+fn moved_besides(before_room: Vec2, accounted: Vec2) -> f32 {
+    before_room.distance(accounted)
 }
 
-/// Whoever steps back pushes, and nobody else may: the same move is a fault with nobody there who winds up.
+/// Whoever steps back pushes, and nobody else may: the same move is a fault with nobody there who steps back.
 #[test]
 fn only_whoever_steps_back_accounts_for_a_shove() {
     let (alone, pushed) = (vec2(0.0, 0.0), vec2(0.114, 0.0));
-    assert!(moved_besides(pushed, alone, vec2(0.1, 0.0), 0.0) < 0.1);
-    assert!(moved_besides(pushed, alone, alone, 0.0) > 0.1 && moved_besides(pushed, alone, vec2(0.0, 0.114), 0.0) > 0.1);
-    assert!(moved_besides(pushed, alone, alone, 0.114) < 0.1);
+    assert!(moved_besides(pushed, vec2(0.1, 0.0)) < 0.1);
+    // Nobody steps back, and somebody who steps the wrong way, however far.
+    assert!(moved_besides(pushed, alone) > 0.1 && moved_besides(pushed, vec2(0.0, 0.114)) > 0.1);
+    // Out by a push and back by making room: that they end where they would have alone excuses nothing.
+    let (before_room, is) = (pushed, alone);
+    assert!(before_room.distance(is) <= ROOM_MOST && moved_besides(before_room, alone) > 0.1);
 }
 
 /// Counts what Rammers do in a run, and says what they may not.
@@ -337,12 +340,12 @@ struct Watch {
 }
 
 impl Watch {
-    /// After each step. `alone` is the samurai as the same step without anybody else would have left them, `beside` as it would have
-    /// with whoever winds up back in their place.
+    /// After each step. `alone` is the samurai as the same step without anybody else would have left them. `accounted` is the same, but if whoever winds
+    /// up has changed place in this tick, as it would have left them with those back in their place.
     fn see(
         &mut self,
         s: &Sim,
-        (alone, beside): (&Samurai, &Samurai),
+        (alone, accounted): (&Samurai, &Samurai),
         t: &mut Rammed,
         mut fault: impl FnMut(String),
         at: impl Fn(String) -> String,
@@ -434,15 +437,16 @@ impl Watch {
         let pressed = w.pieces.iter().any(touches);
         let moved = me.pos.distance(alone.pos);
         // But how far they are put where there is room has a limit, and what else moves them in a tick, a push and whoever steps aside, is little.
-        let room = s.made_room()[0];
+        let before_room = s.before_room()[0];
+        let room = before_room.distance(me.pos);
         t.room = t.room.max(room);
-        if room > 1.3 + 1e-3 {
+        if room > ROOM_MOST + 1e-3 {
             fault(format!("moved {room} m to where there is room"));
         }
-        let besides = moved_besides(me.pos, alone.pos, beside.pos, room);
+        let besides = moved_besides(before_room, accounted.pos);
         t.besides = t.besides.max(besides);
         if besides > 0.1 {
-            fault(format!("moved {moved} m, and only {room} m of that to where there is room"));
+            fault(format!("moved {moved} m, {besides} m of it by nothing, and {room} m to where there is room"));
         }
         match &mut self.push {
             _ if pressed => {}
@@ -748,16 +752,18 @@ fn play(how: Play, seed: u64, immortal: bool, most: u32) -> Told {
         let mut bodies = bodies_before.clone();
         let (mut beside, ground) = (alone.clone(), s.world().ground());
         step_among(&mut alone, &input, ground, &mut bodies, &mut Vec::new(), 0);
-        let wound_up: Vec<PieceId> = s.world().pieces.iter().filter(|p| winds_up(p)).map(|p| p.id).collect();
+        let wound_up: Vec<(PieceId, Vec2)> = s.world().pieces.iter().filter(|p| winds_up(p)).map(|p| (p.id, p.pos)).collect();
         s.step(&[input]);
         // The same, but whoever winds up is back where they announced it already: they go there before the samurai moves, and push them on their way.
-        let back = s.world().pieces.iter().filter(|p| winds_up(p) && wound_up.contains(&p.id));
+        let back = s.world().pieces.iter().filter(|p| winds_up(p) && wound_up.iter().any(|o| o.0 == p.id));
+        let stepped = back.clone().any(|p| wound_up.iter().any(|o| o.0 == p.id && o.1.distance(p.pos) > 1e-5));
         let mut bodies = stepped_back(s.world(), &bodies_before, back);
         step_among(&mut beside, &input, ground, &mut bodies, &mut Vec::new(), 0);
         let w = s.world();
         let tick = w.tick;
         let at = |what: String| format!("{how:?} seed {seed} at {:.1} s: {what}", tick as f32 * DT);
-        watch.see(&s, (&alone, &beside), &mut t.rammer, |what| t.faults.push(at(what)), at);
+        let accounted = if stepped { &beside } else { &alone };
+        watch.see(&s, (&alone, accounted), &mut t.rammer, |what| t.faults.push(at(what)), at);
         let me = &w.players[0];
 
         if trace.is_some_and(|(from, to)| (from..to).contains(&tick)) && tick.is_multiple_of(TICK_HZ) {

@@ -470,8 +470,9 @@ fn lanterns_are_lit_for_lasting_for_staying_up_and_for_passages() {
 #[test]
 fn falling_on_the_last_tick_is_falling() {
     let mut s = sim(1, Scenario::Night, 1);
-    s.world_mut().tick = 17_999;
-    s.world_mut().score.ticks = 17_999;
+    let full = (NIGHT_LENGTH * TICK_HZ as f32) as u32;
+    s.world_mut().tick = full - 1;
+    s.world_mut().score.ticks = full - 1;
     s.spawn_zombie(ZombieKind::Shuffler, glam::vec2(0.0, 0.0), 0.0);
     s.world_mut().players[0].pos = glam::vec2(0.0, 1.0);
     s.world_mut().players[0].balance = 1;
@@ -479,6 +480,8 @@ fn falling_on_the_last_tick_is_falling() {
     s.step(&[]);
     assert!(matches!(s.world().over, Some(End::Fell(_))), "{:?}", s.world().over);
     assert_eq!(lanterns(s.world(), s.config()), 0);
+    // So it has not the length of a night that was lasted, by which a guest tells the two apart.
+    assert_eq!(s.world().score.ticks, full - 1);
 }
 
 #[test]
@@ -521,5 +524,115 @@ fn one_zombie_comes_at_once_and_only_one() {
             assert!(came.len() == 1 && came[0].0 == 1 && came[0].1 == ZombieKind::Shuffler, "{who}");
             assert!((7.0..20.0).contains(&came[0].2), "{who}");
         }
+    }
+}
+
+/// A night that was lasted has its full length to the tick, and one that was lost is shorter. For the very last tick see `falling_on_the_last_tick_is_falling`.
+#[test]
+fn only_a_night_that_was_lasted_has_its_full_length() {
+    let full = (NIGHT_LENGTH * TICK_HZ as f32) as u32;
+    let mut jobs = Vec::new();
+    for place in [Place::Fair, Place::Bath] {
+        for players in [1u8, 4] {
+            for seed in 0..6u64 {
+                jobs.extend([true, false].map(|awake| (place, players, seed, awake)));
+            }
+        }
+    }
+    let ends = side_by_side(&jobs, |(place, players, seed, awake)| {
+        let mut s = sim_in(place, players, Scenario::Night, seed);
+        let mut bots: Vec<Bot> = (0..players as usize).map(|k| Bot::new(k, seed * 2 + k as u64, 20)).collect();
+        while s.world().over.is_none() {
+            let inputs: Vec<PlayerInput> =
+                bots.iter_mut().map(|b| if awake { b.input(s.world()) } else { PlayerInput::default() }).collect();
+            s.step(&inputs);
+        }
+        (s.world().over, s.world().score.ticks)
+    });
+    let (mut lasted, mut lost) = (0, 0);
+    for (job, (end, ticks)) in jobs.iter().zip(ends) {
+        match end {
+            Some(End::Bell) => {
+                assert_eq!(ticks, full, "{job:?}");
+                lasted += 1;
+            }
+            Some(End::Fell(_)) => {
+                assert!(ticks < full, "{job:?}: lost after {ticks} ticks of {full}");
+                lost += 1;
+            }
+            None => panic!("{job:?}: not over"),
+        }
+    }
+    println!("{lasted} lasted, {lost} lost");
+    assert!(lasted > 0 && lost > 0, "{lasted} lasted, {lost} lost");
+}
+
+/// Measures, and judges next to nothing: the earliest that each samurai is hurt or tripped in the first minute of a night, standing still and walking
+/// straight at the first zombie that comes.
+#[test]
+fn how_soon_the_first_blow_can_land() {
+    const PLACES: [Place; 4] = [Place::Fair, Place::Bath, Place::Train, Place::Snow];
+    let mut jobs = Vec::new();
+    for place in PLACES {
+        for players in 1..=4u8 {
+            for seed in 0..10u64 {
+                jobs.extend([false, true].map(|walks| (place, players, seed, walks)));
+            }
+        }
+    }
+    let told = side_by_side(&jobs, |(place, players, seed, walks)| {
+        let mut s = sim_in(place, players, Scenario::Night, seed);
+        let mut first = [None::<u32>; MAX_PLAYERS];
+        let mut zombie = None::<PieceId>;
+        for _ in 0..60 * TICK_HZ {
+            if s.world().over.is_some() {
+                break;
+            }
+            let w = s.world();
+            let there = zombie.and_then(|id| w.pieces.iter().find(|p| p.id == id)).filter(|_| walks);
+            let inputs: Vec<PlayerInput> = w
+                .players
+                .iter()
+                .map(|me| PlayerInput {
+                    mv: there.map_or_else(Default::default, |p| (p.pos - me.pos).normalize_or_zero()),
+                    ..Default::default()
+                })
+                .collect();
+            s.step(&inputs);
+            let tick = s.world().tick;
+            for e in s.events() {
+                match *e {
+                    Event::Arrive { piece, .. } => {
+                        zombie.get_or_insert(piece);
+                    }
+                    Event::Hurt { player, .. } | Event::Tripped { player, .. } => {
+                        first[player as usize].get_or_insert(tick);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        first
+    });
+    let secs = |t: Option<u32>| t.map(|t| t as f32 / TICK_HZ as f32);
+    let mut overall = [None::<u32>; 2];
+    for place in PLACES {
+        for players in 1..=4u8 {
+            let mut seats = [[None::<u32>; MAX_PLAYERS]; 2];
+            for (job, first) in jobs.iter().zip(&told).filter(|(job, _)| job.0 == place && job.1 == players) {
+                let way = job.3 as usize;
+                for (seat, t) in seats[way].iter_mut().zip(first) {
+                    *seat = [*seat, *t].into_iter().flatten().min();
+                    overall[way] = [overall[way], *t].into_iter().flatten().min();
+                }
+            }
+            let [still, walking] = seats.map(|way| way.into_iter().take(players as usize).map(secs).collect::<Vec<_>>());
+            println!("{place:?} {players}: standing still {still:.2?}, walking at the first {walking:.2?} s");
+        }
+    }
+    let [still, walking] = overall.map(secs);
+    println!("earliest of all: standing still {still:.2?}, walking at the first {walking:.2?} s");
+    for (job, first) in jobs.iter().zip(&told) {
+        assert!(first.iter().flatten().all(|t| *t > TICK_HZ), "{job:?}: hurt in the first second, at ticks {first:?}");
     }
 }

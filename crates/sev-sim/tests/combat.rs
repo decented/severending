@@ -83,6 +83,18 @@ fn fallen_pair() -> Sim {
     s
 }
 
+/// Three seconds more with the helper of `fallen_pair` kept out of reach: whoever is down stays down.
+fn left_lying(s: &mut Sim) {
+    for _ in 0..3 * TICK_HZ {
+        let away = vec2(-3.0, 3.0);
+        assert!(away.distance(s.world().players[1].pos) > tune::RESCUE_RANGE);
+        s.world_mut().players[0].pos = away;
+        s.step(&[]);
+        assert!(!s.events().iter().any(|e| matches!(e, Event::Rescued { .. })));
+        assert!(matches!(s.world().players[1].stance, Stance::Down { .. }));
+    }
+}
+
 #[test]
 fn rescue_takes_a_second_and_a_half_and_resets() {
     let mut s = fallen_pair();
@@ -100,6 +112,7 @@ fn rescue_takes_a_second_and_a_half_and_resets() {
     let events = run(&mut s, 1);
     assert!(events.iter().any(|e| matches!(e, Event::RescueBroken { fallen: 1 })));
     assert_eq!(s.world().players[1].rescue, 0.0);
+    left_lying(&mut s);
 
     // So does being hit.
     let mut s = fallen_pair();
@@ -113,6 +126,9 @@ fn rescue_takes_a_second_and_a_half_and_resets() {
     run(&mut s, 1);
     assert_eq!(s.world().players[0].balance, 2);
     assert_eq!(s.world().players[1].rescue, 0.0);
+    // Still again, or what hit them goes on to attack.
+    freeze(&mut s, 0);
+    left_lying(&mut s);
 }
 
 #[test]

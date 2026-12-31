@@ -1033,7 +1033,9 @@ pub struct Outcome<'a> {
     pub previous: Best,
     /// What the run has just opened.
     pub opened: Vec<String>,
-    /// Seconds since the run ended.
+    /// What is known of how it ended.
+    pub known: super::night::Known,
+    /// Seconds since that is known.
     pub since: f32,
     /// The host may take somebody's place away, and the seat being asked about.
     pub can_remove: bool,

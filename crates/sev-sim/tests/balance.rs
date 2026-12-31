@@ -88,23 +88,36 @@ fn case(place: Place, players: u8) {
     assert!(waits.bare <= 5.0, "{place:?} with {players}: nobody on their feet for {} s", waits.bare);
 }
 
-/// How much goes to dust in a minute for each samurai there is.
-fn dust<'a>(runs: impl Iterator<Item = &'a Night>, players: u8) -> f32 {
-    let (crumbled, secs) = runs.fold((0, 0.0), |a, r| (a.0 + r.crumbled, a.1 + r.secs));
-    crumbled as f32 * 60.0 / secs / players as f32
+/// How much goes to dust in a minute for each samurai there is. None if no time was played, or if it is not a number: there is no rate to judge then.
+fn dust<'a>(runs: impl Iterator<Item = &'a Night>, players: u8) -> Option<f32> {
+    let (crumbled, secs) = runs.fold((0, 0.0f32), |a, r| (a.0 + r.crumbled, a.1 + r.secs));
+    let rate: f32 = crumbled as f32 * 60.0 / secs / players as f32;
+    (secs > 0.0 && rate.is_finite()).then_some(rate)
 }
 
-/// Whether too much goes to dust. Near the mark that is asked again of more nights, and what those say counts, whichever side the few were on.
-fn too_dusty(each: f32, more: impl FnOnce() -> f32) -> bool {
+const NO_RATE: &str = "no seconds played, or no number: there is no rate of dust to judge";
+
+#[test]
+fn no_time_played_is_no_rate_of_dust() {
+    assert_eq!(dust(std::iter::empty(), 1), None);
+    assert_eq!(dust([Night::default(), Night::default()].iter(), 1), None);
+    assert_eq!(dust([Night { crumbled: 3, ..Night::default() }].iter(), 1), None);
+    assert_eq!(dust([Night { secs: 60.0, crumbled: 1, ..Night::default() }].iter(), 1), Some(1.0));
+}
+
+/// Whether too much goes to dust, and if so the rate that decided it. Near the mark that is asked again of more nights, and what those say counts,
+/// whichever side the few were on.
+fn too_dusty(each: f32, more: impl FnOnce() -> f32) -> Option<f32> {
     let each = if (each - 1.0).abs() < 0.2 { more() } else { each };
-    each >= 1.0
+    (each >= 1.0).then_some(each)
 }
 
 #[test]
 fn too_much_dust_is_not_excused_by_more_nights() {
     let never = || -> f32 { panic!("clear enough") };
-    assert!(too_dusty(1.05, || 1.02) && too_dusty(0.95, || 1.02) && too_dusty(1.0, || 1.0) && too_dusty(1.3, never));
-    assert!(!too_dusty(1.0, || 0.88) && !too_dusty(0.95, || 0.93) && !too_dusty(0.7, never));
+    assert_eq!((too_dusty(1.05, || 1.02), too_dusty(0.95, || 1.02)), (Some(1.02), Some(1.02)));
+    assert_eq!((too_dusty(1.0, || 1.0), too_dusty(1.3, never)), (Some(1.0), Some(1.3)));
+    assert!(too_dusty(1.0, || 0.88).is_none() && too_dusty(0.95, || 0.93).is_none() && too_dusty(0.7, never).is_none());
 }
 
 /// Mark 10 of `foundation.md`: under one a minute goes to dust for each samurai there is. Forty nights tell that to within about a tenth: whoever is no
@@ -113,15 +126,15 @@ fn hardly_anything_crumbles(with: &[(Place, u8)]) {
     let mut many = Vec::new();
     for &(place, players) in with {
         let runs = nights(place, players);
-        let each = dust(runs.iter(), players);
+        let each = dust(runs.iter(), players).expect(NO_RATE);
         println!("{place:?} {players}: {each:.2} a minute for each");
         let four_hundred = || {
             let more = play_nights(place, players, runs.len() as u64..400.max(runs.len() as u64));
-            let each = dust(runs.iter().chain(&more), players);
+            let each = dust(runs.iter().chain(&more), players).expect(NO_RATE);
             println!("  over four hundred nights {each:.2}");
             each
         };
-        if too_dusty(each, four_hundred) {
+        if let Some(each) = too_dusty(each, four_hundred) {
             many.push(format!("{place:?} with {players}: {each:.2} a minute for each"));
         }
     }

@@ -21,10 +21,11 @@ description: |
   for a moment. 0.5.0 can share a game with 0.4.0. Older versions cannot, so those
   players have to update.
 
-  New in 0.5.0: the first zombie comes at once, with an arrow to show you where,
-  and the clock counts down to dawn. We have tested 0.5.0 with simulated games on a
-  computer only: nobody has played it by hand yet, on a phone or with two real
-  devices together.
+  New in 0.5.0: the first zombie comes at once. In the first seconds an arrow shows
+  you where, as long as none is on your screen. The clock counts down to dawn. In a
+  game opened by a phone with 0.4.0 the first zombie still comes after two seconds.
+  We have tested 0.5.0 with simulated games on a computer only: nobody has played it
+  by hand yet, on a phone or with two real devices together.
 
   Known faults: if your connection drops near the end of a shared game, a
   finished night can be lost for good, or its points kept without the lantern

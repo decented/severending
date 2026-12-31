@@ -142,3 +142,73 @@ fn as_long_as_the_game_goes_on_everything_is_announced() {
         assert_eq!(marked(&stage).len(), 4, "a pause");
     }
 }
+
+/// 3.2 s after the bell the results come up: by then all of them are ash, whatever they were in the middle of, and not from the start.
+#[test]
+fn whatever_they_are_at_all_of_them_are_ash_before_the_results() {
+    let blow = |attack| Mind::Strike { attack, t: 0.0, total: 1.0 };
+    let winds = |attack| Mind::WindUp { attack, t: 0.0, total: 1.4 };
+    let minds = [
+        Mind::Roam,
+        Mind::Arrive { t: 0.0 },
+        // The longest there is.
+        Mind::Tumble { t: 0.0, total: tune::FLUNG_TUMBLE },
+        Mind::Tripped { t: 0.0, total: tune::TRIP_TIME },
+        winds(AttackKind::Swat),
+        winds(AttackKind::Slam),
+        blow(AttackKind::Swat),
+        blow(AttackKind::Jab),
+        blow(AttackKind::Throw),
+        blow(AttackKind::Slam),
+    ];
+    let kinds = [
+        ZombieKind::Shuffler,
+        ZombieKind::Sprinter,
+        ZombieKind::Boxer,
+        ZombieKind::Hugger,
+        ZombieKind::Drummer,
+        ZombieKind::Rammer,
+        ZombieKind::Lobber,
+    ];
+    let first = all_at_once(25, LATE).world.pieces[0].clone();
+    for parts in [Parts::ALL, TORSO, Parts::LEGS, ARM] {
+        let mut view = all_at_once(25, LATE);
+        view.world.pieces.clear();
+        view.world.ways.clear();
+        view.world.circles.clear();
+        for (i, kind) in kinds.into_iter().enumerate() {
+            for (k, mind) in minds.into_iter().enumerate() {
+                let id = 100 + (i * minds.len() + k) as PieceId;
+                let pos = vec2(i as f32 * 1.5 - 5.0, k as f32 * 1.3 - 6.0);
+                let (y, vy) = if matches!(mind, Mind::Tumble { .. }) { (1.2, 3.0) } else { (0.0, 0.0) };
+                view.world.pieces.push(Piece {
+                    id,
+                    origin: id,
+                    kind,
+                    legs: kind,
+                    parts,
+                    shape: cut::shape_of(parts),
+                    pos,
+                    y,
+                    vy,
+                    mind,
+                    ..first.clone()
+                });
+            }
+        }
+        let mut stage = Stage::new(library());
+        stage.frame(&view, &[], DT, &StageOptions::default());
+        view.world.over = Some(End::Bell);
+        for n in 1..=192u32 {
+            let events: &[Event] = if n == 1 { &[Event::RunOver] } else { &[] };
+            stage.frame(&view, events, DT, &StageOptions::default());
+            let left = stage.actors.iter().filter(|a| !a.drawn.is_empty()).count();
+            if n == 20 {
+                assert_eq!(left, view.world.pieces.len(), "{parts:?}: gone too soon to be seen");
+            }
+            if n == 192 {
+                assert_eq!(left, 0, "{parts:?}: still there as the results come up");
+            }
+        }
+    }
+}

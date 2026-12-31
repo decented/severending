@@ -167,39 +167,108 @@ fn armful(from: Shape, to: Shape) -> f32 {
 /// The same for one that is put down as a body where a samurai stands, and pushed off them in the same tick.
 const ARMFUL_PUSHED: f32 = 0.3;
 
-/// Whether a Rammer has run into it in this very tick.
-fn flung(events: &[Event], id: PieceId) -> bool {
-    events.iter().any(|e| matches!(e, Event::Flung { piece, .. } if *piece == id))
+/// If something has flung it in this very tick: which way, and the furthest that it gets in that first tick. That is of the whole way it slows down on,
+/// which goes by who flung it and by what it is, and on a wet floor it slows down less.
+fn flight(events: &[Event], id: PieceId, shape: Shape, place: Place) -> Option<(Vec2, f32)> {
+    let (by, way) = events.iter().rev().find_map(|e| match *e {
+        Event::Flung { by, piece, dir } if piece == id => Some((by, dir)),
+        _ => None,
+    })?;
+    let slam = events.iter().any(|e| matches!(e, Event::Slammed { piece, .. } if *piece == by));
+    let far = if slam {
+        SLAM_FLINGS
+    } else if shape == Shape::Whole {
+        RAM_KNOCKS
+    } else {
+        RAM_FLINGS
+    };
+    Some((way, far * (1.0 - (-throw_decay(place) * DT).exp()) + 1e-3))
 }
 
-/// The furthest that anything a Rammer flings gets in its first tick: of the whole way it slows down on.
+/// The furthest that anything flung gets in its first tick, wherever it is.
 fn flung_step() -> f32 {
     RAM_FLINGS * (1.0 - (-THROW_DECAY * DT).exp()) + 1e-3
 }
 
-/// How far what was in a hugger's arms may get in a tick. What a Rammer flings as it is being put down goes as fast as anything it flings.
-fn armful_most(put: bool, pushed: bool, flung: bool, (from, to): (Shape, Shape)) -> f32 {
-    match (flung && put, pushed, put) {
-        (true, ..) => flung_step(),
-        (_, true, _) => ARMFUL_PUSHED,
-        (_, _, true) => armful(from, to),
-        _ => ARMFUL_STEP,
-    }
+/// If a samurai pushed it off as it was put down: which way, and how far that can have been. It has to have lain in them before room was made, and to end up
+/// touching them still: that it is near them proves nothing. `samurai` is where each of them stood before that, and where they stand now.
+fn pushed_off(from: Vec2, to: Vec2, shape: Shape, samurai: impl Iterator<Item = (Vec2, Vec2)>) -> Option<(Vec2, f32)> {
+    let touch = radius_of(shape) + SAMURAI_RADIUS;
+    let deep =
+        samurai.filter(|(_, is)| is.distance(to) < touch).map(|(was, _)| ((from - was).normalize_or_zero(), touch - was.distance(from)));
+    deep.filter(|(_, deep)| *deep > 0.0).max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-/// The same leap is a fault unless a Rammer has flung that very piece, and one that is still held is not flung.
+/// How far to the side of the way it is flung something may get in that tick: nothing else moves it then.
+const ASIDE: f32 = 0.01;
+
+/// Whether it got further in a tick than it may, `step` along the floor and `up` in height. More than the ordinary has to be accounted for: it was flung as
+/// it was put down, and went that way and no further than that sends it, or it was pushed off a samurai, and without what that can have been the
+/// ordinary is left. What is still held is neither.
+fn armful_jumped(
+    step: Vec2,
+    up: f32,
+    put: bool,
+    (from, to): (Shape, Shape),
+    pushed: Option<(Vec2, f32)>,
+    flight: Option<(Vec2, f32)>,
+) -> bool {
+    let most = if put { armful(from, to) } else { ARMFUL_STEP };
+    if step.length().max(up) <= most {
+        return false;
+    }
+    let flown = |(way, far): (Vec2, f32)| {
+        let along = step.dot(way);
+        (0.0..=far).contains(&along) && step.perp_dot(way).abs() <= ASIDE && step.length() <= flung_step()
+    };
+    let shoved =
+        |(way, deep): (Vec2, f32)| step.length() <= ARMFUL_PUSHED && (step - way * step.dot(way).clamp(0.0, deep)).length() <= most;
+    !put || up > most || !(flight.is_some_and(flown) || pushed.is_some_and(shoved))
+}
+
+/// The same leap is a fault unless that very piece has been flung as it was put down, and then only as far and the way that it was flung.
 #[test]
 fn an_armful_leaps_only_if_a_rammer_flings_it() {
-    let shapes = (Shape::Upper, Shape::Upper);
     let by_it = [Event::Joined { piece: 149 }, Event::Flung { by: 19, piece: 149, dir: Vec2::Y }];
     let other = [Event::Joined { piece: 149 }, Event::Flung { by: 19, piece: 92, dir: Vec2::Y }];
-    assert!(0.1792 <= armful_most(true, false, flung(&by_it, 149), shapes));
-    assert!(
-        0.1792 > armful_most(true, false, flung(&other, 149), shapes) && 0.1792 > armful_most(true, false, flung(&by_it[..1], 149), shapes)
-    );
-    assert!(0.1792 > armful_most(false, false, flung(&by_it, 149), shapes));
-    // And no further than it can fling anything.
-    assert!(0.33 > armful_most(true, false, flung(&by_it, 149), shapes));
+    let slammed = [Event::Slammed { piece: 19, pos: Vec2::ZERO }, Event::Flung { by: 19, piece: 149, dir: Vec2::Y }];
+    let jumped = |events: &[Event], place: Place, to: Shape, step: Vec2, up: f32, put: bool| {
+        armful_jumped(step, up, put, (Shape::Upper, to), None, flight(events, 149, to, place))
+    };
+    let torso = |events: &[Event], place: Place, step: Vec2, up: f32, put: bool| jumped(events, place, Shape::Upper, step, up, put);
+    // As it happened in the Bathhouse, and about as far as it can be in the fair.
+    let (wet, dry) = (Vec2::Y * 0.17919542, Vec2::Y * 0.31);
+    assert!(!torso(&by_it, Place::Bath, wet, 0.0, true) && !torso(&by_it, Place::Fair, dry, 0.0, true));
+    assert!(torso(&by_it, Place::Bath, Vec2::Y * 0.25, 0.0, true) && torso(&by_it, Place::Fair, Vec2::Y * 0.33, 0.0, true));
+    // The right length across the way it was flung, against it, and with a leap in height.
+    for (place, step) in [(Place::Bath, wet), (Place::Fair, dry)] {
+        assert!(torso(&by_it, place, step.perp(), 0.0, true) && torso(&by_it, place, -step, 0.0, true));
+        assert!(torso(&by_it, place, step, 0.25, true));
+        // Not flung, another one flung, and still held.
+        assert!(torso(&by_it[..1], place, step, 0.0, true) && torso(&other, place, step, 0.0, true));
+        assert!(torso(&by_it, place, step, 0.0, false));
+    }
+    // Nor what an armful may do anyway, to the side, on top of all that the throw does.
+    assert!(torso(&by_it, Place::Bath, vec2(0.149, 0.179), 0.0, true) && torso(&by_it, Place::Bath, vec2(-0.149, 0.179), 0.0, true));
+    // A run does not send a whole one so far, nor a slam anything.
+    assert!(jumped(&by_it, Place::Fair, Shape::Whole, dry, 0.0, true));
+    assert!(!torso(&slammed, Place::Fair, Vec2::Y * 0.23, 0.0, true) && torso(&slammed, Place::Fair, dry, 0.0, true));
+}
+
+/// Whoever stands near does not account for it. It has to have been in them, that deep, and to have gone away from them.
+#[test]
+fn only_a_samurai_it_lay_in_pushes_an_armful_off() {
+    let touch = radius_of(Shape::Upper) + SAMURAI_RADIUS;
+    let jumped = |from: Vec2, to: Vec2| {
+        let pushed = pushed_off(from, to, Shape::Upper, [(Vec2::ZERO, Vec2::ZERO)].into_iter());
+        armful_jumped(to - from, 0.0, true, (Shape::Upper, Shape::Upper), pushed, None)
+    };
+    let deep = |d: f32| vec2(touch - d, 0.0);
+    assert!(!jumped(deep(0.25), deep(0.02)));
+    // Beside them, but never in them, hardly in them, and further than out of them.
+    assert!(jumped(deep(-0.05), vec2(touch - 0.1, 0.25)) && jumped(deep(0.02), vec2(touch - 0.1, 0.25)) && jumped(deep(0.1), deep(-0.1)));
+    // In them, but it went across or further in.
+    assert!(jumped(deep(0.25), deep(0.25) + vec2(0.0, 0.2)) && jumped(deep(0.02), deep(0.25)));
 }
 
 /// The furthest that anything ever gets in a tick: a torso that is knocked away hard, in its first, while it is still being eased out of a stall that has
@@ -236,6 +305,8 @@ fn play(c: Setup, found: &mut Found) {
         }
     }
     let mut was: BTreeMap<PieceId, Was> = BTreeMap::new();
+    // Every part that was on its way home as the last tick ended, and to whom.
+    let mut on_way: Vec<(PieceId, PieceId)> = Vec::new();
     let mut halved: BTreeMap<PieceId, u32> = BTreeMap::new();
     let (mut last_came, mut last_full, mut waiting) = (0u32, 0u32, Waiting::default());
     let night = c.scenario == Scenario::Night;
@@ -489,6 +560,9 @@ fn play(c: Setup, found: &mut Found) {
         }
         // Put together by a hugger.
         let mut by_hand: Vec<PieceId> = Vec::new();
+        // The parts that have come home to one body in this tick, and to which: they do not count for another. A body that two come home to is told of
+        // as joined twice.
+        let mut used: BTreeMap<PieceId, PieceId> = BTreeMap::new();
         for id in &joined {
             let Some(b) = w.pieces.iter().find(|p| p.id == *id) else { continue };
             // Cut or knocked a moment ago, and already on again.
@@ -522,9 +596,8 @@ fn play(c: Setup, found: &mut Found) {
                     found.count("joins by themselves", || at(String::new()));
                 }
                 let both = [was.get(id), part];
-                let gone_home =
-                    was.values().filter(|o| o.p.homeward && !w.pieces.iter().any(|p| p.id == o.p.id) && !crumbled.contains(&o.p.id));
-                let ran_home = ran_home(b, was.get(id), part, gone_home);
+                let lost = was.values().filter(|o| !w.pieces.iter().any(|p| p.id == o.p.id) && !crumbled.contains(&o.p.id));
+                let ran_home = ran_home(b, was.get(id), part, &on_way, lost, &mut used);
                 // For what has run home only the home counts, for any two others both of them.
                 let asked = if ran_home { [was.get(id), None] } else { both };
                 let dist = asked.iter().flatten().map(|o| near_then(o.p.pos)).fold(f32::MAX, f32::min);
@@ -711,8 +784,10 @@ fn play(c: Setup, found: &mut Found) {
                 let how = if put { "joined by a hugger, a tick" } else { "held, a tick" };
                 found.most(how, most, || at(format!("{} m up at {} to {} up at {}", n.p.y, n.p.pos, p.y, p.pos)));
                 // Put down as a body where a samurai stands, it is pushed off them as well.
-                let pushed = put && w.players.iter().any(|s| s.pos.distance(p.pos) < radius_of(p.shape) + SAMURAI_RADIUS);
-                if most > armful_most(put, pushed, flung(s.events(), p.id), (n.p.shape, p.shape)) {
+                let samurai = s.before_room().iter().zip(&w.players).map(|(was, s)| (*was, s.pos));
+                let pushed = pushed_off(n.p.pos, p.pos, p.shape, samurai);
+                let flown = flight(s.events(), p.id, p.shape, w.place);
+                if armful_jumped(p.pos - n.p.pos, (p.y - n.p.y).abs(), put, (n.p.shape, p.shape), pushed, flown) {
                     found.fault("an armful jumped", || at(format!("{most} m, {how}: from {} m up at {} to {p:?}", n.p.y, n.p.pos)));
                 }
             } else if !excused && !shoved && step > 0.45 && step <= longest_step() {
@@ -793,6 +868,7 @@ fn play(c: Setup, found: &mut Found) {
             now.insert(p.id, n);
         }
         was = now;
+        on_way = s.homeward().collect();
     }
     if s.world().over.is_none() || c.immortal {
         let wait = (s.world().score.ticks - last_came) as f32 * DT;
@@ -821,15 +897,33 @@ fn off(seam: Seam) -> Parts {
     }
 }
 
-/// Whether what `body` has more now came home. Two may do so in the same tick, as both its arms: then neither is all that it has more, and there is no
-/// `part`, but the two together are.
-fn ran_home<'a>(body: &Piece, before: Option<&Was>, part: Option<&Was>, gone_home: impl Iterator<Item = &'a Was>) -> bool {
+/// Whether what `body` has more now came home to it: only what was on its way to that very body counts, and only for one. Two may do so in the same
+/// tick, as both its arms: then neither is all that it has more, and there is no `part`, but the two together are. `lost` is all that is gone from the
+/// world and has not crumbled.
+fn ran_home<'a>(
+    body: &Piece,
+    before: Option<&Was>,
+    part: Option<&Was>,
+    on_way: &[(PieceId, PieceId)],
+    lost: impl Iterator<Item = &'a Was>,
+    used: &mut BTreeMap<PieceId, PieceId>,
+) -> bool {
+    let bound = |o: &Was| on_way.contains(&(o.p.id, body.id));
+    let free = |used: &BTreeMap<PieceId, PieceId>, id: PieceId| used.get(&id).is_none_or(|to| *to == body.id);
     if let Some(part) = part {
-        return part.p.homeward;
+        let home = bound(part) && free(used, part.p.id);
+        if home {
+            used.insert(part.p.id, body.id);
+        }
+        return home;
     }
     let more = body.parts.singly().0 & !before.map_or(0, |o| o.p.parts.singly().0);
-    let own = gone_home.map(|o| o.p.parts.singly().0).filter(|parts| parts & !more == 0);
-    more != 0 && own.fold(0, |all, parts| all | parts) == more
+    let own: Vec<&Was> = lost.filter(|o| bound(o) && free(used, o.p.id) && o.p.parts.singly().0 & !more == 0).collect();
+    let home = more != 0 && own.iter().fold(0, |all, o| all | o.p.parts.singly().0) == more;
+    if home {
+        used.extend(own.iter().map(|o| (o.p.id, body.id)));
+    }
+    home
 }
 
 /// What has run home does not ask about bruises, any two others do, both of them.
@@ -842,8 +936,8 @@ fn with_fresh_bruises(both: [Option<&Was>; 2], ran_home: bool, tick: u32) -> boo
 #[test]
 fn fresh_bruises_are_told_from_parts_that_come_home_together() {
     let whole = sim(1, Scenario::Quiet, 3).world().pieces[0].clone();
-    let was = |parts, homeward, hit_at| Was {
-        p: Piece { parts, homeward, shape: cut::shape_of(parts), ..whole.clone() },
+    let was = |id, parts, homeward, hit_at| Was {
+        p: Piece { id, parts, homeward, shape: cut::shape_of(parts), ..whole.clone() },
         anchor: whole.pos,
         since: 0,
         held_since: None,
@@ -859,22 +953,47 @@ fn fresh_bruises_are_told_from_parts_that_come_home_together() {
     // Both arms, as it happened, and both legs.
     for (left, right) in [(left, right), (Parts::LEG_L, Parts::LEG_R)] {
         let rest = if left == Parts::LEG_L { whole.parts.without(Parts::LEGS) } else { whole.parts.without(left).without(right) };
-        let body = |hit_at| was(rest, false, hit_at);
-        let fault = |body: &Was, two: [&Was; 2]| {
-            let home = ran_home(&whole, Some(body), None, two.into_iter().filter(|o| o.p.homeward));
-            with_fresh_bruises([Some(body), None], home, tick)
+        let body = |hit_at| was(whole.id, rest, false, hit_at);
+        // Those that are homeward are on their way to `home`.
+        let way = |two: [&Was; 2], home: PieceId| -> Vec<(PieceId, PieceId)> {
+            two.into_iter().filter(|o| o.p.homeward).map(|o| (o.p.id, home)).collect()
         };
-        let (l, r) = (was(left, true, 0), was(right, true, 0));
-        let (lies_l, lies_r) = (was(left, false, 0), was(right, false, 0));
+        let fault = |body: &Was, two: [&Was; 2], home: PieceId| {
+            let came = ran_home(&whole, Some(body), None, &way(two, home), two.into_iter(), &mut BTreeMap::new());
+            with_fresh_bruises([Some(body), None], came, tick)
+        };
+        let (l, r) = (was(whole.id + 1, left, true, 0), was(whole.id + 2, right, true, 0));
+        let (lies_l, lies_r) = (was(whole.id + 1, left, false, 0), was(whole.id + 2, right, false, 0));
         let struck = body(tick - 73);
-        assert!(!fault(&struck, [&l, &r]));
-        assert!(fault(&struck, [&l, &lies_r]) && fault(&struck, [&lies_l, &r]) && fault(&struck, [&lies_l, &lies_r]));
+        assert!(!fault(&struck, [&l, &r], whole.id));
+        assert!(fault(&struck, [&l, &lies_r], whole.id) && fault(&struck, [&lies_l, &r], whole.id));
+        assert!(fault(&struck, [&lies_l, &lies_r], whole.id));
+        // Both on their way to somebody else.
+        assert!(fault(&struck, [&l, &r], whole.id + 3));
+        // What has come home to one body does not do for another, though the same body may be asked again: it is told of once for each of them.
+        let next = Piece { id: whole.id + 3, ..whole.clone() };
+        let mut both = way([&l, &r], whole.id);
+        both.extend(way([&l, &r], next.id));
+        let mut used = BTreeMap::new();
+        let mut came = |to: &Piece| ran_home(to, Some(&struck), None, &both, [&l, &r].into_iter(), &mut used);
+        assert!(came(&whole) && !came(&next) && came(&whole));
         // Long after the blow anybody may.
-        assert!(secs(UNHIT_FOR) < tick - 1 && !fault(&body(1), [&lies_l, &lies_r]));
+        assert!(secs(UNHIT_FOR) < tick - 1 && !fault(&body(1), [&lies_l, &lies_r], whole.id));
     }
-    let torso = was(whole.parts.without(Parts::LEGS), false, tick - 73);
-    let one = |part: &Was| with_fresh_bruises([Some(&torso), Some(part)], ran_home(&whole, Some(&torso), Some(part), [].into_iter()), tick);
-    assert!(one(&was(Parts::LEGS, false, 0)) && !one(&was(Parts::LEGS, true, 0)));
+    let torso = was(whole.id, whole.parts.without(Parts::LEGS), false, tick - 73);
+    let one = |part: &Was, home: PieceId| {
+        let on_way: Vec<(PieceId, PieceId)> = [part].into_iter().filter(|o| o.p.homeward).map(|o| (o.p.id, home)).collect();
+        let came = ran_home(&whole, Some(&torso), Some(part), &on_way, [].into_iter(), &mut BTreeMap::new());
+        with_fresh_bruises([Some(&torso), Some(part)], came, tick)
+    };
+    let legs = |homeward| was(whole.id + 1, Parts::LEGS, homeward, 0);
+    assert!(one(&legs(false), whole.id) && !one(&legs(true), whole.id) && one(&legs(true), whole.id + 3));
+    // Nor does a single one do for two.
+    let (part, next) = (legs(true), Piece { id: whole.id + 3, ..whole.clone() });
+    let both = [(part.p.id, whole.id), (part.p.id, next.id)];
+    let mut used = BTreeMap::new();
+    let mut came = |to: &Piece| ran_home(to, Some(&torso), Some(&part), &both, [].into_iter(), &mut used);
+    assert!(came(&whole) && !came(&next) && came(&whole));
 }
 
 /// What is wrong with a world at this moment: the same as `check_world` asks, told instead of asserted.
@@ -1314,17 +1433,21 @@ fn every_shape_gets_out_of_the_pool() {
     println!("longest in the water {} s", longest as f32 * DT);
 }
 
-/// Whether somebody whose phone is away was moved further in a tick than may be. Where somebody would stand in them they are put where there is room, like
-/// anybody else and no further than the rules put anybody. Nothing else moves them by as much as 0.3 m.
-fn moved_while_away(moved: f32, room: f32) -> bool {
-    room > ROOM_MOST + 1e-3 || moved - room >= 0.3
+/// Whether somebody whose phone is away was moved further in a tick than may be: from where they `was`, by way of where they stood before room was
+/// made, to where they are. Where somebody would stand in them they are put where there is room, like anybody else and no further than the rules put
+/// anybody. Nothing else moves them by as much as 0.3 m.
+fn moved_while_away(was: Vec2, before_room: Vec2, is: Vec2) -> bool {
+    was.distance(before_room) >= 0.3 || before_room.distance(is) > ROOM_MOST + 1e-3
 }
 
 #[test]
 fn only_making_room_moves_somebody_away_by_more_than_a_foot() {
-    assert!(!moved_while_away(0.334, 0.334) && !moved_while_away(0.29, 0.0) && !moved_while_away(ROOM_MOST, ROOM_MOST));
-    // By anything else, by more than there was room to make, and to a place too far off.
-    assert!(moved_while_away(0.334, 0.0) && moved_while_away(0.75, 0.4) && moved_while_away(ROOM_MOST + 0.1, ROOM_MOST + 0.1));
+    let (at, far) = (Vec2::ZERO, |x| vec2(x, 0.0));
+    assert!(!moved_while_away(at, at, far(0.334)) && !moved_while_away(at, far(0.29), far(0.29)));
+    assert!(!moved_while_away(at, at, far(ROOM_MOST)));
+    // By anything else, out and back again by making room, and to a place too far off.
+    assert!(moved_while_away(at, far(0.334), far(0.334)) && moved_while_away(at, far(0.4), at));
+    assert!(moved_while_away(at, at, far(1.4)));
 }
 
 /// Phones coming and going at random, falls and rescues included: nobody is hurt while away, and it ends when it should.
@@ -1346,10 +1469,10 @@ fn anybody_may_go_missing_at_any_time() {
             s.step(&inputs);
             for (k, (was, is)) in before.iter().zip(&s.world().players).enumerate() {
                 if matches!(was.stance, Stance::Away { .. }) {
-                    let (moved, room) = (is.pos.distance(was.pos), s.made_room()[k]);
+                    let before_room = s.before_room()[k];
                     assert!(
-                        is.balance == was.balance && !moved_while_away(moved, room),
-                        "seed {seed} player {k}, {room} m to room: {was:?} {is:?}"
+                        is.balance == was.balance && !moved_while_away(was.pos, before_room, is.pos),
+                        "seed {seed} player {k}, at {before_room} before room was made: {was:?} {is:?}"
                     );
                 }
             }

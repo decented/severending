@@ -124,7 +124,10 @@ touch, and with three or four not those who are down.
 
 **Dawn.** A night's first arrival is a shuffler in its very first tick, by the nearest open gate, one behind the samurai counting as 4 m
 further. Until a zombie is on the screen, for 12 s at most, an arrow at its edge points to the nearest. The sky brightens over the last 30 s;
-at 300 s the rules stop, the sun is up within 2 s, every piece is ash within about 2 s, and the results come after 3.2 s.
+at 300 s the rules stop, the sun is up within 2 s, every piece is ash within about 2.5 s, and the results come after 3.2 s. Whoever joined
+may have the results before they have heard how it ended. The score that comes with them is the host's last word: a lost night is always short of its
+full length, so at exactly that length it was lasted. Then nothing is said of a loss or of lanterns, there is a way out from 0.9 s, and the 3.2 s count
+from the word of the bell; after 5 s without it the results come up with no lantern lit.
 
 **Director.** First arrivals in a normal run: shuffler at 2 s, sprinter at 11 s, shuffler 22 s, sprinter 35 s, with jittered timing and
 entrances. Then one arrival every `max(2.2, 6.5 - seconds/45)` s, up to 3 at once after 120 s, weights

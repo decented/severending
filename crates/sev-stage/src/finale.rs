@@ -17,6 +17,9 @@ pub const RINGS: f32 = 4.0;
 const FIRST: f32 = 0.30;
 /// When a piece that has nothing left to do begins to go to ash, and when nothing is left of it. All of it before the results come up.
 const ASH: (f32, f32) = (0.40, 1.30);
+/// Nothing that tumbles is waited for longer: by then it has come down. What a blow has knocked away would lie there for a good second more, and with
+/// that it would still be there as the results come up.
+const LANDED: f32 = 1.2;
 /// The samurai look round first.
 const LIFT: (f32, f32) = (0.9, 1.6);
 /// The sound goes round the square; nobody sits down before it has reached them.
@@ -47,7 +50,7 @@ pub fn piece(p: &Piece, e: f32) -> (Piece, Option<f32>) {
     let mut q = p.clone();
     let (left, mind) = match p.mind {
         Mind::Arrive { t } => (ARRIVE_TIME - t, Mind::Arrive { t: t + e }),
-        Mind::Tumble { t, total } => (total - t, Mind::Tumble { t: t + e, total }),
+        Mind::Tumble { t, total } => ((total - t).min(LANDED), Mind::Tumble { t: t + e, total }),
         _ => (0.0, Mind::Roam),
     };
     q.y = height(p.y, p.vy, e);

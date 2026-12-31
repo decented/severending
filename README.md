@@ -22,7 +22,7 @@ Settings swap the hands over.
 - Three diamonds are your balance. Lose them all and you are down until your partner stands by you to help you up.
 - **A night** is five minutes in three acts: a few walkers, then sprinters and processions, then everything. When a new act
   begins, everybody standing gets one diamond back.
-- The first zombie comes the moment you can move, and an arrow shows you where.
+- The first zombie comes the moment you can move. For the first twelve seconds an arrow shows you where, as long as none is on your screen.
 - What you cut stays, and so does its zombie. When the fair gets crowded, halves of the same zombie find each other again and
   get up; when it gets too crowded, an arm or a hand that has lain about for long crumbles to dust.
 - **The Lobber** comes after the first minute, at the fair and in the Bathhouse. It picks up arms and hands that lie about and
@@ -162,6 +162,8 @@ scene: two samurai, 60 pieces that soon become more, an open passage and mostly 
   Whoever gave up the first and is let into the second may then keep the results of the second without having played in it. And if
   the app was in the background for the countdown of the second, a new best there may not be kept.
 - If you are wedged in by zombies and there is no room near by, you are put aside by up to a pace and a half at once. That is rare.
+- In very rare cases a torso that is struck hard gets almost a metre in its first moment, a little further than it should. In 1,008 made-up nights
+  each that was seen 6 times in 0.4.0 and not in 0.5.0, whose rules for it are the same. That is not a rate for real play.
 - What you win in somebody else's room is lost if your phone does not hear how that game ended before the next one is over.
 - 0.4.0 and 0.5.0 can share a game. The phone that opened the room runs the night for both, so with 0.4.0 there the first zombie comes
   two seconds later, and a phone with 0.4.0 shows neither the arrow nor the ash. No older version can join either of them.

@@ -6,22 +6,71 @@ use super::room::short_name;
 use super::*;
 use crate::text;
 use egui::{vec2, Align2, Color32, Pos2, Rect, Stroke};
-use sev_sim::{lanterns, tune, End};
+use sev_net::View;
+use sev_sim::{lanterns, tune, End, Scenario, TICK_HZ};
+use std::cmp::Ordering;
 
 /// How long the ending plays before the results come up: the sun is up by then, and the last of them ash.
 pub const BELL_HOLD: f32 = 3.2;
 pub const FELL_HOLD: f32 = 0.9;
+/// Whoever has yet to hear how a night they lasted ended waits for so long. Then the results come up with what there is.
+pub const WAIT_MOST: f32 = 5.0;
+/// In so long the results fade in.
+pub const FADE: f32 = 0.3;
 /// Between one lantern lighting and the next.
 pub const LANTERN_GAP: f32 = 0.35;
 
-pub fn hold(end: Option<&End>) -> f32 {
-    match end {
-        Some(End::Bell) => BELL_HOLD,
-        _ => FELL_HOLD,
+/// Without the end itself nobody knows of rescues, and so of the lanterns.
+pub const NOT_ALL_HEARD: &str =
+    "Your phone did not hear everything about the end, so no lantern is lit.";
+/// Over the picture while that may still come.
+pub const IT_IS_OVER: &str = "The night is over";
+
+/// What this phone knows of how a run ended. To be asked with the results only: the score is then the host's last word on it, before that it is a guess.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Known {
+    Bell,
+    #[default]
+    Fell,
+    /// Nobody has said how it ended, but it was as long as a night is, so it was lasted.
+    Lasted,
+    /// Nobody has said, and there is no night of that length.
+    Nothing,
+}
+
+impl Known {
+    /// An end that was told counts before anything else. Without one the length tells: in the tick in which the last of them falls the clock stands still,
+    /// so a night that is lost is always short of its full length, and at that the bell rings.
+    pub fn of(view: &View) -> Known {
+        let full = (tune::NIGHT_LENGTH * TICK_HZ as f32) as u32;
+        match view.world.over {
+            Some(End::Bell) => Known::Bell,
+            Some(End::Fell(_)) => Known::Fell,
+            None if view.config.scenario != Scenario::Night => Known::Fell,
+            None => match view.world.score.ticks.cmp(&full) {
+                Ordering::Less => Known::Fell,
+                Ordering::Equal => Known::Lasted,
+                Ordering::Greater => Known::Nothing,
+            },
+        }
+    }
+
+    /// Whether the end may still be heard of.
+    pub fn is_open(self) -> bool {
+        matches!(self, Known::Lasted | Known::Nothing)
+    }
+
+    /// How long after it is known the results come up.
+    pub fn hold(self) -> f32 {
+        match self {
+            Known::Bell => BELL_HOLD,
+            Known::Fell => FELL_HOLD,
+            Known::Lasted | Known::Nothing => WAIT_MOST,
+        }
     }
 }
 
-/// When lantern `i` has its turn, in seconds since the night ended.
+/// When lantern `i` has its turn, in seconds since it is known that the bell rang.
 pub fn lantern_at(i: usize) -> f32 {
     BELL_HOLD + 0.2 + i as f32 * LANTERN_GAP
 }
@@ -164,6 +213,10 @@ fn buttons(ui: &mut Ui, r: Rect, out: &mut Vec<Cmd>) {
     if ui.button(play, "Play again", Kind::Primary) {
         out.push(Cmd::PlayAgain);
     }
+    leave(ui, r, out);
+}
+
+fn leave(ui: &mut Ui, r: Rect, out: &mut Vec<Cmd>) {
     let leave = Rect::from_center_size(
         egui::pos2(r.center().x + 180.0, r.bottom() - 37.0),
         vec2(160.0, 52.0),
@@ -214,20 +267,34 @@ pub fn lantern(p: &egui::Painter, c: Pos2, h: f32, lit: bool) {
 pub fn results(ui: &mut Ui, o: &Outcome) -> Vec<Cmd> {
     let mut out = Vec::new();
     let end = o.view.world.over;
-    let wait = hold(end.as_ref());
-    if o.since < wait {
-        return out;
-    }
-    ui.p.set_opacity(ease_out((o.since - wait) / 0.3));
-    scrim(ui, 0.8);
+    let wait = o.known.hold();
     let safe = ui.safe;
-    let r = ui.panel(Rect::from_center_size(
+    let r = Rect::from_center_size(
         safe.center(),
         vec2(
             (safe.width() - 40.0).min(720.0),
             (safe.height() - 16.0).min(360.0),
         ),
-    ));
+    );
+    if o.since < wait {
+        // Nothing is claimed that is not known, and nobody has to stay for it. Both are where they will be on the results.
+        if o.known.is_open() && o.since >= FELL_HOLD {
+            let at = egui::pos2(r.center().x, r.top() + 10.0);
+            title(
+                &ui.p,
+                at,
+                Align2::CENTER_TOP,
+                IT_IS_OVER,
+                30.0,
+                Palette::CREAM,
+            );
+            leave(ui, r, &mut out);
+        }
+        return out;
+    }
+    ui.p.set_opacity(ease_out((o.since - wait) / FADE));
+    scrim(ui, 0.8);
+    let r = ui.panel(r);
     let cx = r.center().x;
     let score = o.view.world.score.total(o.view.config.passages);
     let best = if score > o.previous.night {
@@ -254,7 +321,7 @@ pub fn results(ui: &mut Ui, o: &Outcome) -> Vec<Cmd> {
         .bottom();
     };
     let mut y = r.top() + 10.0;
-    if end == Some(End::Bell) {
+    if o.known == Known::Bell {
         heading(ui, &mut y, "You lasted the night", 30.0, Palette::CREAM);
         let bits = lanterns(&o.view.world, &o.view.config);
         let clean = if o.view.world.players.len() > 1 {
@@ -289,6 +356,24 @@ pub fn results(ui: &mut Ui, o: &Outcome) -> Vec<Cmd> {
             );
         }
         y = centre + 36.0 + bold(14.0).size * 1.35;
+        heading(ui, &mut y, &format!("{score} points"), 26.0, Palette::LIME);
+        line(ui, &mut y, &best, body(12.0), Palette::MUTED);
+    } else if o.known.is_open() {
+        let what = if o.known == Known::Lasted {
+            "You lasted the night"
+        } else {
+            IT_IS_OVER
+        };
+        heading(ui, &mut y, what, 30.0, Palette::CREAM);
+        y += 22.0;
+        y += paragraph(
+            &ui.p,
+            egui::pos2(cx, y),
+            r.width() - 70.0,
+            NOT_ALL_HEARD,
+            bold(16.0),
+            Palette::AMBER,
+        ) + 14.0;
         heading(ui, &mut y, &format!("{score} points"), 26.0, Palette::LIME);
         line(ui, &mut y, &best, body(12.0), Palette::MUTED);
     } else {
@@ -352,9 +437,35 @@ mod tests {
 
     #[test]
     fn the_bell_is_given_time_and_a_loss_is_not_dwelt_on() {
-        assert_eq!(hold(Some(&End::Bell)), 3.2);
-        assert!(hold(None) < 2.0);
+        assert_eq!(Known::Bell.hold(), 3.2);
+        assert!(Known::Fell.hold() < 2.0);
         assert!((lantern_at(2) - lantern_at(1) - 0.35).abs() < 1e-6);
         assert!(lantern_at(0) >= BELL_HOLD);
+    }
+
+    /// One tick decides, and only while nobody has said how it ended.
+    #[test]
+    fn what_was_told_counts_before_the_length_and_the_length_to_the_tick() {
+        let full = (tune::NIGHT_LENGTH * TICK_HZ as f32) as u32;
+        let mut view = crate::demo::view("night-lost").expect("a posed view");
+        let fell = view.world.over;
+        assert!(matches!(fell, Some(End::Fell(_))));
+        view.config.scenario = Scenario::Night;
+        let mut known = |ticks, over| {
+            (view.world.score.ticks, view.world.over) = (ticks, over);
+            Known::of(&view)
+        };
+        for ticks in [0, full - 1, full, full + 1] {
+            assert_eq!(known(ticks, Some(End::Bell)), Known::Bell, "{ticks}");
+            assert_eq!(known(ticks, fell), Known::Fell, "{ticks}");
+        }
+        assert_eq!(known(0, None), Known::Fell);
+        assert_eq!(known(full - 1, None), Known::Fell);
+        assert_eq!(known(full, None), Known::Lasted);
+        assert_eq!(known(full + 1, None), Known::Nothing);
+        // There is no such length in Endless.
+        view.config.scenario = Scenario::Run;
+        (view.world.score.ticks, view.world.over) = (full, None);
+        assert_eq!(Known::of(&view), Known::Fell);
     }
 }

@@ -17,9 +17,10 @@ use crate::stage_glue::{Rumble, Stage, StageOptions};
 use crate::ui::captions::Captions;
 use crate::ui::hud::{hud, pause_rect, HudIn, HudState};
 use crate::ui::menus::{self, Cmd};
+use crate::ui::night::{self, Known};
 use crate::ui::tip::Tips;
 use crate::ui::where_to::{self, Stills, FINISHED};
-use crate::ui::{self, credits, night, room, tryout, Input, Scroll, Ui};
+use crate::ui::{self, credits, room, tryout, Input, Scroll, Ui};
 use egui::{pos2, vec2, Pos2, Rect};
 use glam::Vec2;
 use sev_audio::{Mood, Sfx};
@@ -194,10 +195,30 @@ pub struct Game {
 /// The records as they stood when a run finished.
 #[derive(Clone, Copy, Default)]
 struct Ended {
+    /// When the results began, or when it was heard how it ended if that came later.
     at: f64,
+    known: Known,
     best: Best,
     /// Lantern bits by place.
     lanterns: [u8; 4],
+}
+
+impl Ended {
+    /// Word of the end may come after the results have begun. Its pause and its lanterns count from then on. But results that are up stay up.
+    fn hears(&mut self, known: Known, now: f64) {
+        if known == self.known || known.is_open() && !self.known.is_open() {
+            return;
+        }
+        let up = (now - self.at) as f32 >= self.known.hold();
+        if !known.is_open() {
+            self.at = if up {
+                now - (known.hold() + night::FADE) as f64
+            } else {
+                now
+            };
+        }
+        self.known = known;
+    }
 }
 
 /// Seconds for which a game that was given up may still come back: as long as it takes to notice that the link is gone once more and to look for the host,
@@ -1231,7 +1252,11 @@ impl Game {
                     {
                         run.set_ready(true)
                     }
-                    Phase::Results if self.ended.is_some_and(|e| self.time - e.at > 4.0) => {
+                    Phase::Results
+                        if self.ended.is_some_and(|e| {
+                            self.time - e.at > 4.0_f64.max(e.known.hold() as f64 + 0.8)
+                        }) =>
+                    {
                         run.play_again();
                         self.ended = None;
                     }
@@ -1389,6 +1414,7 @@ impl Game {
                 let kept = self.to_keep(view);
                 self.ended = Some(Ended {
                     at: self.time,
+                    known: Known::of(view),
                     best: if view.config.scenario == Scenario::Tryout {
                         self.save.tryout_best()
                     } else {
@@ -1415,6 +1441,9 @@ impl Game {
                 }
             }
             _ => {}
+        }
+        if let (Phase::Results, Some(ended)) = (view.phase, &mut self.ended) {
+            ended.hears(Known::of(view), self.time);
         }
         // A guest can reach the results a moment before the snapshot that says how the night ended, so a
         // night is looked at for as long as its results are up. Lanterns are only ever added.
@@ -1454,7 +1483,7 @@ impl Game {
             return;
         };
         let view = run.view();
-        if view.phase != Phase::Results {
+        if view.phase != Phase::Results || ended.known != Known::Bell {
             return;
         }
         let bits = lanterns(&view.world, &view.config);
@@ -1531,11 +1560,13 @@ impl Game {
             _ if self.choosing => "choosing".to_string(),
             // The results arrive after a hold: fingers resting through it must not press them.
             (Some(r), _) if r.view().phase == Phase::Results => {
-                let wait = night::hold(r.view().world.over.as_ref());
-                let shown = self
+                let since = |e: Ended| (self.time - e.at) as f32;
+                let shown = self.ended.is_some_and(|e| since(e) >= e.known.hold());
+                // Nor the way out that there is while the end is waited for.
+                let waits = self
                     .ended
-                    .is_some_and(|e| (self.time - e.at) as f32 >= wait);
-                format!("results {shown}")
+                    .is_some_and(|e| e.known.is_open() && since(e) >= night::FELL_HOLD);
+                format!("results {shown} {}", waits && !shown)
             }
             (Some(r), _) => format!("{:?}", std::mem::discriminant(&r.view().phase)),
             (None, _) => format!("{:?}", self.screen),
@@ -1671,6 +1702,7 @@ impl Game {
                     Phase::Results => {
                         let ended = self.ended.unwrap_or(Ended {
                             at: self.time,
+                            known: Known::of(view),
                             lanterns: bits(&self.save),
                             ..Ended::default()
                         });
@@ -1678,6 +1710,7 @@ impl Game {
                             view,
                             previous: ended.best,
                             opened: opened(ended.lanterns, &self.save),
+                            known: ended.known,
                             since: (self.time - ended.at) as f32,
                             can_remove: view.me == 0 && run.can_remove(),
                             asking,
@@ -1821,6 +1854,9 @@ fn on(phase: Phase) -> bool {
 mod tests {
     use super::*;
     use crate::settings::PLACE;
+    use crate::text;
+    use crate::ui::hud::{marker_radius, project};
+    use crate::ui::Palette;
     use sev_sim::End;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -2040,6 +2076,32 @@ mod tests {
             self.says(ticks, passages, Some(over));
             self.pass(Phase::Results, 3, 0.1);
         }
+        /// A whole night, and results that nobody has said the end of.
+        fn untold(ticks: u32) -> Joined {
+            let mut j = Joined::new(Scenario::Night);
+            j.starts();
+            j.pass(Phase::Playing, 300, 1.0);
+            j.says(ticks, 7, None);
+            j.seen.borrow_mut().phase = Some(Phase::Results);
+            j
+        }
+        /// What is written in each of the next pictures, a sixtieth of a second apart.
+        fn reads(&mut self, frames: u32) -> Vec<String> {
+            (0..frames)
+                .map(|_| {
+                    let (out, _) = self.g.frame(&FrameIn {
+                        dt: 1.0 / 60.0,
+                        size_px: SIZE,
+                        native_ppp: 2.625,
+                        mm_per_px: 0.06,
+                        insets: Insets::default(),
+                    });
+                    let mut all = Vec::new();
+                    out.shapes.iter().for_each(|s| words(&s.shape, &mut all));
+                    all.into_iter().map(|w| w.0 + "\n").collect()
+                })
+                .collect()
+        }
         /// Lanterns, the best night, and the longest Endless with its score.
         fn kept(&self) -> (u8, u32, u32, u32) {
             let best = self.g.save.best(Place::Fair);
@@ -2050,6 +2112,341 @@ mod tests {
                 best.score,
             )
         }
+    }
+
+    /// Everything written in a shape, and where.
+    fn words(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                out.push((t.galley.text().to_string(), shape.visual_bounding_rect()))
+            }
+            egui::Shape::Vec(all) => all.iter().for_each(|s| words(s, out)),
+            _ => {}
+        }
+    }
+
+    /// What is only said of a night that was lost.
+    const LOST: [&str; 3] = ["from dawn", "So close to morning", text::NO_BLOW];
+    const LASTED: &str = "You lasted the night";
+    const LEAVE: (f32, f32) = (0.696, 0.845);
+    const AGAIN: (f32, f32) = (0.402, 0.82);
+
+    /// The end is heard of 1.2 or 3.3 seconds after the results have begun: until then nothing is said of how it went, and after that it has all its time.
+    #[test]
+    fn a_night_that_was_lasted_is_never_shown_as_lost() {
+        for late in [72, 198] {
+            let mut j = Joined::untold(NIGHT);
+            for (n, said) in j.reads(late).iter().enumerate() {
+                let who = format!("{late} late, picture {n}: {said}");
+                assert!(!LOST.iter().any(|s| said.contains(s)), "{who}");
+                assert!(
+                    !said.contains(LASTED) && !said.contains("Play again"),
+                    "{who}"
+                );
+                let waits = said.contains(night::IT_IS_OVER) && said.contains("Leave");
+                assert!(n < 57 || waits, "{who}");
+                assert!(n > 51 || !waits, "{who}");
+            }
+            assert_eq!((j.g.lanterns_sounded, j.kept().0), (0, 0));
+            j.says(NIGHT, 7, Some(End::Bell));
+            for (n, said) in j.reads(260).iter().enumerate() {
+                let who = format!("{late} late, {n} after the bell: {said}");
+                assert!(!LOST.iter().any(|s| said.contains(s)), "{who}");
+                assert!(!said.contains(night::NOT_ALL_HEARD), "{who}");
+                let up = said.contains(LASTED) && said.contains("Play again");
+                assert!(n < 195 || up, "{who}");
+                assert!(n > 189 || !said.contains(LASTED), "{who}");
+            }
+            assert_eq!((j.g.lanterns_sounded, j.kept().0), (3, 0b111));
+        }
+    }
+
+    /// One tick short of a whole night is a loss, whether or not anybody says so, and that does not wait. Nor does word of it put it off.
+    #[test]
+    fn a_night_that_was_lost_is_shown_as_soon_as_ever() {
+        for (ticks, told) in [
+            (NIGHT - 1, false),
+            (NIGHT - 1, true),
+            (NIGHT - 600, false),
+            (NIGHT - 600, true),
+        ] {
+            let mut j = Joined::untold(ticks);
+            let mut seen = j.reads(20);
+            if told {
+                j.says(ticks, 7, Some(FELL));
+            }
+            seen.extend(j.reads(50));
+            for (n, said) in seen.iter().enumerate() {
+                let who = format!("{ticks}, told: {told}, picture {n}: {said}");
+                assert!(
+                    !said.contains(night::IT_IS_OVER) && !said.contains(LASTED),
+                    "{who}"
+                );
+                assert!(n < 57 || said.contains("from dawn"), "{who}");
+                assert!(n > 51 || !said.contains("from dawn"), "{who}");
+            }
+            assert_eq!(j.kept().0, 0);
+        }
+        // Told to be lost, it is, however long it was.
+        let mut j = Joined::untold(NIGHT);
+        j.reads(20);
+        j.says(NIGHT, 7, Some(FELL));
+        let seen = j.reads(60);
+        assert!(seen[59].contains("from dawn") && !seen[59].contains(LASTED));
+    }
+
+    /// Whoever never hears of it is not kept waiting for ever, and is told no more than is known.
+    #[test]
+    fn an_end_that_is_never_heard_of_has_results_all_the_same() {
+        for (ticks, lasted) in [(NIGHT, true), (NIGHT + 1, false)] {
+            let mut j = Joined::untold(ticks);
+            for (n, said) in j.reads(330).iter().enumerate() {
+                let who = format!("{ticks}, picture {n}: {said}");
+                assert!(!LOST.iter().any(|s| said.contains(s)), "{who}");
+                let up = said.contains(night::NOT_ALL_HEARD) && said.contains("Play again");
+                assert!(n < 303 || up && said.contains(" points"), "{who}");
+                assert!(n > 297 || !up, "{who}");
+                assert!(n < 303 || said.contains(LASTED) == lasted, "{who}");
+            }
+            assert_eq!((j.g.lanterns_sounded, j.kept().0), (0, 0), "{ticks}");
+            tap(&mut j.g, AGAIN.0, AGAIN.1);
+            assert_eq!(j.seen.borrow().again, 1, "{ticks}");
+        }
+    }
+
+    /// Word that comes when the results are up lights the lanterns, once, and takes nothing away for it.
+    #[test]
+    fn late_word_lights_the_lanterns_on_results_that_are_up() {
+        let mut j = Joined::untold(NIGHT);
+        assert!(j.reads(360)[359].contains(night::NOT_ALL_HEARD));
+        j.says(NIGHT, 7, Some(End::Bell));
+        let mut sounded = 0;
+        for n in 0..240 {
+            let said = j.reads(1).remove(0);
+            let all = ["Play again", "Leave", LASTED];
+            assert!(all.iter().all(|s| said.contains(s)), "picture {n}: {said}");
+            assert!(!said.contains(night::NOT_ALL_HEARD), "picture {n}: {said}");
+            assert!(j.g.lanterns_sounded >= sounded, "picture {n}: again");
+            sounded = j.g.lanterns_sounded;
+        }
+        assert_eq!((sounded, j.kept().0), (3, 0b111));
+        tap(&mut j.g, AGAIN.0, AGAIN.1);
+        assert_eq!(j.seen.borrow().again, 1);
+    }
+
+    /// While the end is waited for there is a way out, by the button and by the phone's own; by that as well while the sun comes up after a late bell.
+    #[test]
+    fn nobody_has_to_wait_for_the_end() {
+        for wait in [70, 200] {
+            let mut j = Joined::untold(NIGHT);
+            j.reads(wait);
+            tap(&mut j.g, LEAVE.0, LEAVE.1);
+            assert!(j.seen.borrow().left && j.g.run.is_none(), "after {wait}");
+        }
+        for wait in [5, 200] {
+            let mut j = Joined::untold(NIGHT);
+            j.reads(wait);
+            j.g.back();
+            assert!(j.seen.borrow().left && j.g.run.is_none(), "after {wait}");
+        }
+        let mut j = Joined::untold(NIGHT);
+        j.reads(70);
+        j.says(NIGHT, 7, Some(End::Bell));
+        assert!(!j.reads(60)[59].contains("Leave"));
+        j.g.back();
+        assert!(j.seen.borrow().left && j.g.run.is_none(), "after the bell");
+    }
+
+    /// The app is put aside while the end is waited for, and it is heard of there: whoever comes back sees all of it.
+    #[test]
+    fn an_end_heard_of_in_the_background_is_shown_afterwards() {
+        let mut j = Joined::untold(NIGHT);
+        j.reads(30);
+        j.g.background();
+        assert!((0..4).all(|_| j.g.background_tick(1.0)));
+        j.says(NIGHT, 7, Some(End::Bell));
+        assert!((0..4).all(|_| j.g.background_tick(1.0)));
+        j.g.foreground();
+        for (n, said) in j.reads(260).iter().enumerate() {
+            let who = format!("{n} after coming back: {said}");
+            assert!(!LOST.iter().any(|s| said.contains(s)), "{who}");
+            assert!(n < 195 || said.contains(LASTED), "{who}");
+            assert!(n > 189 || !said.contains(LASTED), "{who}");
+        }
+        assert_eq!((j.g.lanterns_sounded, j.kept().0), (3, 0b111));
+    }
+
+    /// The arrow to the first zombie, if all of it can be seen: shaft and head one after the other, both amber and of some size, inside `safe`, and nothing
+    /// painted over them later but its own distance, a number of metres in its place below, once dark and once light. That alone is no arrow: a partner out
+    /// of view has it as well. `r` is how big the arrow is.
+    fn arrow_seen(shapes: &[egui::epaint::ClippedShape], safe: Rect, r: f32) -> Result<(), String> {
+        let amber = |s: &egui::epaint::ClippedShape, corners: usize| match &s.shape {
+            egui::Shape::Path(p) if p.fill == Palette::AMBER && p.points.len() == corners => {
+                let next = p.points.iter().cycle().skip(1);
+                let twice: f32 = p
+                    .points
+                    .iter()
+                    .zip(next)
+                    .map(|(a, b)| a.x * b.y - b.x * a.y)
+                    .sum();
+                let all = Rect::from_points(&p.points);
+                (twice.abs() > 100.0 && s.clip_rect.contains_rect(all)).then_some(all)
+            }
+            _ => None,
+        };
+        let pairs = shapes.windows(2).enumerate();
+        let arrows: Vec<(usize, Rect)> = pairs
+            .filter_map(|(i, s)| Some((i + 2, amber(&s[0], 4)?.union(amber(&s[1], 3)?))))
+            .collect();
+        let [(after, arrow)] = arrows[..] else {
+            return Err(format!("{} arrows", arrows.len()));
+        };
+        if !safe.contains_rect(arrow) {
+            return Err(format!("{arrow:?} is not inside {safe:?}"));
+        }
+        let egui::Shape::Path(head) = &shapes[after - 1].shape else {
+            unreachable!("found above")
+        };
+        // The arrow turns about the middle of its head's back edge, and its distance stands so far below that.
+        let place = head.points[1].lerp(head.points[2], 0.5) + vec2(0.0, r + 13.0);
+        let own = |s: &&egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) => {
+                let off = t.pos + t.galley.size() * 0.5 - place;
+                let number = t.galley.text().strip_suffix(" m");
+                number.is_some_and(|n| n.parse::<u32>().is_ok())
+                    && off.x.abs() < 1.0
+                    && (-1.0..2.5).contains(&off.y)
+            }
+            _ => false,
+        };
+        let own = shapes[after..].iter().take(2).take_while(own).count();
+        for s in &shapes[after + own..] {
+            let over = s.shape.visual_bounding_rect().intersect(s.clip_rect);
+            if over.is_positive() && over.intersect(arrow).is_positive() {
+                return Err(format!("{over:?} covers the arrow at {arrow:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whoever plays, whatever the screen, and with a notch: as long as the first of them is off the screen, all of the arrow to it can be seen.
+    #[test]
+    fn nothing_covers_the_arrow_to_the_first_zombie() {
+        let mut shown = 0;
+        for place in [Place::Fair, Place::Bath, Place::Train, Place::Snow] {
+            for (players, seed) in (1..=4u8).flat_map(|n| (0..3u64).map(move |s| (n, s))) {
+                let config = RunConfig {
+                    seed,
+                    players,
+                    place,
+                    scenario: Scenario::Night,
+                    ..RunConfig::default()
+                };
+                for (size_px, notch) in [
+                    ((2400, 1080), 0.0),
+                    ((2400, 1080), 40.0),
+                    ((1680, 945), 0.0),
+                    ((2688, 2016), 0.0),
+                ] {
+                    for me in 0..players {
+                        let mut g = game(None);
+                        g.take_stage(place, Stage::new(&Library::default()));
+                        let mut sim = Sim::new(config);
+                        let mut view = idle_view(&g.save, place);
+                        (view.config, view.me, view.phase) = (config, me, Phase::Playing);
+                        view.seats = vec![view.seats[0].clone(); players as usize];
+                        // The moment they can move, and a second later.
+                        for ticks in [1, 60] {
+                            while sim.world().tick < ticks {
+                                sim.step(&[]);
+                            }
+                            view.world = sim.world().clone();
+                            g.run = Some(Box::new(Fake {
+                                view: view.clone(),
+                                seen: Rc::default(),
+                            }));
+                            let (out, _) = g.frame(&FrameIn {
+                                dt: 1.0 / 60.0,
+                                size_px,
+                                native_ppp: 2.625,
+                                mm_per_px: 0.06,
+                                insets: Insets {
+                                    left: notch,
+                                    ..Insets::default()
+                                },
+                            });
+                            let who = format!(
+                                "{place:?}, {players} players, seat {me}, seed {seed}, {size_px:?}, notch {notch}, tick {ticks}"
+                            );
+                            let size =
+                                vec2(size_px.0 as f32, size_px.1 as f32) / out.pixels_per_point;
+                            let screen = Rect::from_min_size(Pos2::ZERO, size);
+                            let camera = g.stage.scene().camera;
+                            let pieces = &view.world.pieces;
+                            assert!(!pieces.is_empty(), "{who}: nobody has come");
+                            let off = pieces.iter().all(|p| {
+                                let at = glam::Vec3::new(p.pos.x, 1.0, p.pos.y);
+                                let (at, front) = project(&camera, screen, at);
+                                !front || !screen.shrink(12.0).contains(at)
+                            });
+                            let r = marker_radius(g.pt_per_mm, false);
+                            let seen = arrow_seen(&out.shapes, g.safe(), r);
+                            if !off {
+                                assert_eq!(
+                                    seen,
+                                    Err("0 arrows".to_string()),
+                                    "{who}: it is on the screen"
+                                );
+                                continue;
+                            }
+                            assert_eq!(seen, Ok(()), "{who}");
+                            shown += 1;
+                            if shown > 1 {
+                                continue;
+                            }
+                            // The same picture with the distance alone, without the head, without the shaft, and with something over it.
+                            let without = |corners: &[usize]| {
+                                let mut left = out.shapes.clone();
+                                left.retain(|s| {
+                                    !matches!(&s.shape, egui::Shape::Path(p)
+                                        if p.fill == Palette::AMBER && corners.contains(&p.points.len()))
+                                });
+                                arrow_seen(&left, g.safe(), r)
+                            };
+                            for gone in [&[3, 4][..], &[3], &[4]] {
+                                assert_eq!(without(gone), Err("0 arrows".to_string()), "{gone:?}");
+                            }
+                            let mut covered = out.shapes.clone();
+                            covered.push(egui::epaint::ClippedShape {
+                                clip_rect: screen,
+                                shape: egui::Shape::rect_filled(screen, 0.0, Palette::INK),
+                            });
+                            assert!(arrow_seen(&covered, g.safe(), r).is_err());
+                            assert!(arrow_seen(&out.shapes, Rect::NOTHING, r).is_err());
+                            // Some other distance on the arrow itself, painted before its own, between the two of that, and after them.
+                            let head = out.shapes.iter().position(|s| {
+                                matches!(&s.shape, egui::Shape::Path(p)
+                                    if p.fill == Palette::AMBER && p.points.len() == 3)
+                            });
+                            let after = head.expect("just seen") + 1;
+                            let mut other = out.shapes[after].clone();
+                            assert!(
+                                matches!(&other.shape, egui::Shape::Text(t) if t.galley.text().ends_with(" m"))
+                            );
+                            other.shape.translate(vec2(0.0, -r - 13.0));
+                            for at in after..=after + 2 {
+                                let mut covered = out.shapes.clone();
+                                covered.insert(at, other.clone());
+                                let seen = arrow_seen(&covered, g.safe(), r);
+                                assert!(seen.is_err_and(|e| e.contains("covers")), "{at}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("the arrow was there {shown} times");
+        assert!(shown > 50, "{shown}");
     }
 
     /// Whatever happens to somebody honest, they keep all they have won.

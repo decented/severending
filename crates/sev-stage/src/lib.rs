@@ -94,6 +94,8 @@ pub struct Stage {
     set_out: Vec<(PieceId, f32)>,
     /// Seconds since the run ended. The rules stand still from then on.
     over: Option<f32>,
+    /// The run is said to be over, but not yet how: a guest may hear so before the picture that tells it.
+    owed: bool,
     /// What [`Stage::breath`] was in the last picture.
     breathed: f32,
     /// At the end of a night: how long each piece has been at rest, in step with the pieces.
@@ -174,6 +176,7 @@ impl Stage {
             stalls: Stalls::new(&library.arena),
             set_out: Vec::new(),
             over: None,
+            owed: false,
             breathed: 0.0,
             rests: Vec::new(),
             moan_wait: 2.0,
@@ -259,6 +262,7 @@ impl Stage {
             let me = (view.me as usize).min(world.players.len().saturating_sub(1));
             self.cues.begin(self.scene.camera.target, self.camera.yaw, dt);
             self.hear(world, events, me);
+            self.tell_a_loss(world);
             self.cues.runs(world);
             self.cues.throws(world);
             let before = self.over.unwrap_or(0.0);
@@ -364,6 +368,7 @@ impl Stage {
         self.stalls.clear();
         self.cues.hush();
         self.over = None;
+        self.owed = false;
         self.rests.clear();
         self.set_out.clear();
         self.moan_wait = 2.0;
@@ -383,6 +388,15 @@ impl Stage {
         let subject = Subject { pos: s.pos, vel: s.vel, y: s.y, crowd: self.crowd, steering };
         let limits = Limits { gesture: opts.gesture_active, reduced_motion: opts.reduced_motion };
         self.scene.camera = self.camera.follow(&subject, &limits, dt);
+    }
+
+    /// The sound of a loss, once, and not before it is known that it was no bell.
+    fn tell_a_loss(&mut self, world: &World) {
+        let Some(end) = world.over else { return };
+        if std::mem::take(&mut self.owed) && end != End::Bell {
+            self.cues.play(Sfx::GameOver, 1.0, self.scene.camera.target, 1.0);
+            self.cues.feel(Rumble::Heavy);
+        }
     }
 
     /// Events: everything that is more than a pose.
@@ -577,12 +591,8 @@ impl Stage {
                         }
                     }
                 }
-                // The bell speaks for itself.
-                Event::RunOver if world.over == Some(End::Bell) => {}
-                Event::RunOver => {
-                    self.cues.play(Sfx::GameOver, 1.0, self.scene.camera.target, 1.0);
-                    self.cues.feel(Rumble::Heavy);
-                }
+                // The bell speaks for itself, and a loss as soon as it is known to be one.
+                Event::RunOver => self.owed = true,
                 Event::Act { act } => {
                     // The next act is a step higher.
                     let ear = self.scene.camera.target;

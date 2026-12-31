@@ -1313,6 +1313,8 @@ fn the_end_of_a_night_settles_everybody_and_never_moves_the_rules() {
             assert!(!heard(&stage, Sfx::GameOver) && !heard(&stage, Sfx::Moan));
             bells += u32::from(heard(&stage, Sfx::NightBell));
             sighs += u32::from(heard(&stage, Sfx::Sigh));
+            // 3.2 s after the bell the results come up.
+            assert!(n < 191 || stage.actors.iter().all(|a| a.drawn.is_empty()), "seed {seed}, frame {n}: not all of them are ash");
             let now = joints(&stage, &view.world);
             let (step, at) = far(&now, &before);
             assert!(step < 0.45, "seed {seed}, frame {n}: joint {at:?} jumped {step:.2} m");
@@ -1466,6 +1468,38 @@ fn a_run_that_is_lost_ends_as_it_always_did() {
     frames(&mut stage, &view, 120, &StageOptions::default());
     assert_eq!(stage.scene().post.dawn, 0.0);
     assert!(stage.actors[0].joint(J::Head).expect("a head").y > 1.0, "nobody sits down");
+}
+
+/// A guest may hear that it is over before the picture that says how: then there is no sound of a loss until it is known to be one, and none after a bell.
+#[test]
+fn a_loss_is_not_heard_before_it_is_known() {
+    let mut sim = quiet(1);
+    sim.step(&[]);
+    let fell = End::Fell(FinalBlow { player: 0, kind: ZombieKind::Boxer, shape: Shape::Whole, attack: AttackKind::Jab });
+    for (end, losses) in [(End::Bell, 0), (fell, 1)] {
+        let mut stage = Stage::new(library());
+        let mut view = view_of(sim.world());
+        frames(&mut stage, &view, 5, &StageOptions::default());
+        for n in 0..40 {
+            let events: &[Event] = if n == 0 { &[Event::RunOver] } else { &[] };
+            stage.frame(&view, events, DT, &StageOptions::default());
+            assert!(!heard(&stage, Sfx::GameOver), "{end:?}: {n} pictures before it is known");
+        }
+        view.world.over = Some(end);
+        let mut told = 0;
+        for _ in 0..200 {
+            stage.frame(&view, &[], DT, &StageOptions::default());
+            told += u32::from(heard(&stage, Sfx::GameOver));
+        }
+        assert_eq!(told, losses, "{end:?}");
+        // What was never told does not go over into the next game.
+        view.world.over = None;
+        stage.frame(&view, &[Event::RunOver], DT, &StageOptions::default());
+        stage.frame(&view_of(sim.world()), &[], DT, &StageOptions { menu: true, ..Default::default() });
+        view.world.over = Some(fell);
+        stage.frame(&view, &[], DT, &StageOptions::default());
+        assert!(!heard(&stage, Sfx::GameOver), "{end:?}: the next game");
+    }
 }
 
 #[test]
